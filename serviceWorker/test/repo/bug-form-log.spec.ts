@@ -18,6 +18,13 @@ describe("bug-report form and the Purple log (TS-608)", () => {
     expect(log.validations?.required).not.toBe(true);
   });
 
+  // #114: a long form was skipped for a blank issue; the log carries the version, browser, channel and times
+  test("only what happened is required", () => {
+    const required = form.body.filter((item: any) => item.validations?.required).map((item: any) => item.id);
+    expect(required).toEqual(["what"]);
+    expect(form.body.filter((item: any) => item.type !== "markdown").length).toBeLessThanOrEqual(6);
+  });
+
   test("the fields the export page fills in", () => {
     expect(field("channel").type).toBe("input");
     expect(field("version").type).toBe("input");
