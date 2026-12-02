@@ -72,6 +72,11 @@ The "Brave Twitch Adblock Rules" list (`brave-lists/brave-twitch.txt`) has the s
 - Checked on 2026-10-08 (commit `60346357` of `brave/adblock-resources`): `stripAdSegments` keeps the `#EXTINF` and URI lines of ad segments and caches the URIs (120 s); the worker's `fetch` hook answers a cached URI with `BLANK_MP4`, an fMP4 init segment (`ftyp`, `moov` with an `mp4a` and an `avc1` track) with no samples, 1137 bytes. During ads every `EXT-X-TWITCH-PREFETCH` and `EXT-X-PRELOAD-HINT` line is removed, and `EXT-X-PART` lines with an ad URI.
 - Reloads the player at the end of the break, at most one reload every 30 s (`ReloadCooldownSeconds`).
 
+### A stuck player
+
+- Checked on 2026-11-27 (commit `60346357` of `brave/adblock-resources`): `monitorPlayerBuffering` reads the player every 600 ms (`PlayerBufferingDelay`). When the position does not move and the buffer is under 0.5 s (`PlayerBufferingDangerZone`) in 3 reads in a row, it first sets the `<video>`'s `currentTime` to the start of a later range of `video.buffered` that begins over 0.5 s ahead ("Seeking past buffer gap"), then pauses and plays the player, at most once every 8 s, and reloads it at the third try. A player that stands with media ahead in its buffer is not covered (the buffer must be nearly empty).
+- Purple's F-33 (`page/gap-jump.ts`, T-839) moves the playhead over such a hole, written from the behavior, no code copied.
+
 ### CSAI
 
 - The `no-fetch-if, edge.ads.twitch.tv` rule blocks client-side ad requests.

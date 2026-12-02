@@ -243,6 +243,20 @@ describe("backupTried and requestFailed", () => {
     }
   });
 
+  // F-35: a type asked with platform android keeps its full name in the log
+  test("the token request of site@android answers 500: noToken and token 500 under site@android", async () => {
+    const worker = noBackups({ backupPlayerTypes: ["site@android"] });
+    worker.send("setIntegrity", JSON.stringify({ token: "INTEGRITY" }));
+    worker.twitch.token("site", { error: "x" }, 500);
+    await worker.text(USHER);
+    await worker.text(MAIN);
+    await settle(() => events(worker, "backupTried").length >= 2);
+    await worker.text(MAIN);
+    expect(tries(worker)).toContainEqual(["site@android", "noToken", undefined]);
+    expect(failures(worker)).toContainEqual(["token", 500, "site@android"]);
+    expect(failures(worker).filter(([, , type]) => type === "site")).toEqual([]);
+  });
+
   test("a token asked without an integrity token: integrity, status 0", async () => {
     const worker = await breakWith(() => {}, false);
     expect(failures(worker)).toContainEqual(["integrity", 0, "frontpage"]);

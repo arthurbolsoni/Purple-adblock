@@ -5,7 +5,7 @@ does during them (docs/server/) and what Purple delivers to the player.
                        [--channel /name] [--avoid /a,/b] [--rotate MINUTES] [--out DIR] [--visible]
                        [--setting KEY=JSON ...] [--stop-after-breaks N] [--leave-after-breaks N] [--hop SECONDS]
                        [--all-playlists] [--browser chromium|firefox] [--moz-log MODULES]
-                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE]] [--audio] [--build DIR] [--profile DIR]
+                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE] [--fake-sour SECONDS] [--fake-backup-ads]] [--audio] [--build DIR] [--profile DIR]
 
 One browser (Edge, or PURPLE_BROWSER) on a fresh temporary profile (deleted at the end). Every DRAIN seconds the recorder's arrays in the page
 (window.__e2e, and window.__purple.events with --debug) are emptied into JSONL files under
@@ -33,7 +33,8 @@ Purple with their segments titled as ads for LENGTH s every EVERY s (FAKE_BREAKS
 switches to a backup and back; --pauses also clicks the player's pause and play button inside them (PAUSES). Each
 window and click is a note (fake.jsonl). --fake-behind SHARE (T-833) answers that share of Purple's backup playlists
 inside the windows with the text the URL got two answers before (a backup behind, B-048; "fakeBehind" in
-workerLog.jsonl). --fake-merge MS (T-836) gives every backup playlist inside the windows an ad segment and moves the
+workerLog.jsonl). --fake-sour SECONDS (T-839) gives each backup playlist an ad segment SECONDS after its first clean answer
+inside a window, so Purple goes from backup type to backup type ("fakeSour" in workerLog.jsonl). --fake-backup-ads (T-838) makes every backup playlist all ads inside the windows: no clean backup and no live segment to merge. --fake-merge MS (T-836) gives every backup playlist inside the windows an ad segment and moves the
 page's dates by MS, so Purple gives the page's playlist merged with the backups (E5). --build installs another unpacked Firefox build (e.g. an earlier version, to compare); --profile runs
 on a kept profile, e.g. firefox.LOGIN_PROFILE (logged in to Twitch).
 
@@ -225,7 +226,7 @@ PAUSES = [[8, 3], [0.5, 3], ['end', 3], None]  # the middle; the change to the b
 FAKE_BREAKS_JS = """() => {
   const config = __CONFIG__;
   const start = Date.now() + config.warmUp * 1000;
-  window.__e2eFakeBreaks = { start, every: config.every, length: config.length, behind: config.behind, merge: config.merge };
+  window.__e2eFakeBreaks = { start, every: config.every, length: config.length, behind: config.behind, merge: config.merge, sour: config.sour, backupAds: config.backupAds };
   const fake = (window.__e2eFake = { events: [] });
   const push = (type, extra) => fake.events.length < 2000 && fake.events.push(Object.assign({ wall: Date.now(), type }, extra));
   const done = new Set();
@@ -490,7 +491,7 @@ async def soak(args, recorder, end):
             if args.fake_breaks:
                 every, length = (float(x) for x in args.fake_breaks.split(':'))
                 config = {'warmUp': FAKE_WARM_UP, 'every': every, 'length': length, 'pauses': PAUSES if args.pauses else [],
-                          'behind': args.fake_behind, 'merge': args.fake_merge}
+                          'behind': args.fake_behind, 'merge': args.fake_merge, 'sour': args.fake_sour, 'backupAds': args.fake_backup_ads}
                 preloads.append(FAKE_BREAKS_JS.replace("__CONFIG__", json.dumps(config)))
             session = await firefox.Firefox.launch(None if args.mode == 'record' else (args.build or firefox.BUILD), visible=args.visible,
                                                    settings=forced or None, env=env, audio=args.audio, preloads=preloads,
@@ -619,6 +620,10 @@ def main():
                     help="with --fake-breaks: inside the windows every backup playlist has an ad segment and the page's dates move by MS, so Purple merges (T-836)")
     ap.add_argument('--fake-behind', type=float, default=0, metavar='SHARE',
                     help='with --fake-breaks: that share of the backup playlists inside the windows answered with the text before (T-833)')
+    ap.add_argument('--fake-sour', type=float, default=0, metavar='SECONDS',
+                    help='with --fake-breaks: inside the windows each backup playlist gets an ad segment SECONDS after its first clean answer (T-839)')
+    ap.add_argument('--fake-backup-ads', action='store_true',
+                    help='with --fake-breaks: inside the windows every backup playlist is all ads, so no backup is clean (T-838)')
     ap.add_argument('--audio', action='store_true', help='Firefox: sound on (the runs are muted otherwise)')
     ap.add_argument('--quality', metavar='NAME', help="keeps the page's player on one quality: 'best' (the tallest) or a name such as 1440p60 (T-837)")
     ap.add_argument('--build', help='Firefox: the unpacked extension build to install (default firefox.BUILD), e.g. another version (T-833)')

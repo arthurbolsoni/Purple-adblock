@@ -9,6 +9,7 @@ import { createWorkerScope, type WorkerHarness } from "../harness/worker-scope";
 import { FakeTwitch, sigFor, tokenFor } from "../harness/fake-twitch";
 import { StreamType } from "../../src/modules/stream/interface/stream.enum";
 import { stripAdDateranges } from "../../src/modules/player/m3u8";
+import { PENDING_TOKENS_MS } from "../../src/modules/player/player";
 
 silenceConsole();
 
@@ -124,6 +125,85 @@ describe("worker pipeline", () => {
     // second poll: the frontpage backup has no ads and is returned as is
     expect(await worker.text(MAIN)).toBe(clean);
     expect(worker.twitch.callsOf("media").map((c) => c.url)).toEqual([MAIN, MAIN, FRONTPAGE]);
+  });
+
+  // F-34 (T-838, #113): at a preroll the first poll with ad segments came 0.76 s after the load, before the tokens F-22
+  // asked at the load came back: every type had no master, and the page's playlist went out with its ad segments blank
+  describe("tokens in flight at a poll with ads (awaitPendingTokens)", () => {
+    // a FakeTwitch whose token answers wait until `release`
+    const gated = () => {
+      const twitch = new FakeTwitch();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const fetch = twitch.fetch;
+      twitch.fetch = async (input: any, init?: any) => {
+        if (String((input && input.url) || input).startsWith("https://gql.twitch.tv/gql")) await gate;
+        return fetch(input, init);
+      };
+      return { twitch, release };
+    };
+    const boot = (settings: object) => {
+      const { twitch, release } = gated();
+      const worker = createWorkerScope(twitch);
+      worker.twitch.master("channel", masterFor(""));
+      worker.twitch.master("channel", masterFor("frontpage-"), StreamType.FRONTPAGE);
+      worker.twitch.mediaPlaylist(MAIN, fixture("m3u8/media-ssai-preroll.m3u8"));
+      worker.twitch.mediaPlaylist(FRONTPAGE, fixture("m3u8/backup-clean.m3u8"));
+      worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, prewarmAtLoad: true, ...settings });
+      return { worker, release };
+    };
+
+    test("the poll waits for them and gives the clean backup", async () => {
+      const { worker, release } = boot({});
+      await worker.text(USHER);
+      await settle(() => worker.twitch.callsOf("gql").length === 1);
+      const poll = worker.text(MAIN);
+      setTimeout(release, 20);
+      expect(await poll).toBe(fixture("m3u8/backup-clean.m3u8"));
+    });
+
+    test(`it waits ${PENDING_TOKENS_MS} ms at most`, async () => {
+      const { worker, release } = boot({});
+      await worker.text(USHER);
+      await settle(() => worker.twitch.callsOf("gql").length === 1);
+      const started = Date.now();
+      const out = await worker.text(MAIN);
+      release();
+      expect(Date.now() - started).toBeGreaterThanOrEqual(PENDING_TOKENS_MS - 20);
+      expect(out).not.toBe(fixture("m3u8/backup-clean.m3u8"));
+    }, PENDING_TOKENS_MS + 3000);
+
+    test("awaitPendingTokens off: the poll does not wait", async () => {
+      const { worker, release } = boot({ awaitPendingTokens: false });
+      await worker.text(USHER);
+      await settle(() => worker.twitch.callsOf("gql").length === 1);
+      const started = Date.now();
+      const out = await worker.text(MAIN);
+      release();
+      expect(Date.now() - started).toBeLessThan(200);
+      expect(out).not.toBe(fixture("m3u8/backup-clean.m3u8"));
+    });
+  });
+
+  // F-35 (T-838, #113): at a logged-in viewer's preroll every web type had ads and the types asked with platform
+  // android had none
+  test("androidBackups: the web types with ads, site@android clean: its playlist replaces the page's", async () => {
+    const worker = setup();
+    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.SITE, StreamType.FRONTPAGE], lowQualityFallback: false, androidBackups: true });
+    const ANDROID = `${HOST}android-chunked.m3u8`;
+    worker.twitch.master("channel", masterFor("frontpage-"), StreamType.FRONTPAGE);
+    worker.twitch.master("channel", masterFor("android-"), "site@android");
+    worker.twitch.mediaPlaylist(MAIN, fixture("m3u8/media-ssai-preroll.m3u8"));
+    worker.twitch.mediaPlaylist(FRONTPAGE, fixture("m3u8/backup-ads.m3u8"));
+    worker.twitch.mediaPlaylist(ANDROID, fixture("m3u8/backup-clean.m3u8"));
+    await worker.text(USHER);
+    await worker.text(MAIN);
+    await settle(() => worker.player.currentStream().getStreamByStreamType("site@android").length === 1);
+    expect(await worker.text(MAIN)).toBe(fixture("m3u8/backup-clean.m3u8"));
+    const asked = worker.twitch.callsOf("gql").map((c) => { const v = JSON.parse(c.body!).variables; return `${v.playerType}/${v.platform}`; });
+    expect(asked).toContain("site/android");
+    expect(asked).toContain("picture-by-picture/android");
+    expect(asked).toContain("site/web");
   });
 
   test("ad break: a backup with ad segments is dropped and its live segments replace the ads by PROGRAM-DATE-TIME", async () => {
@@ -263,8 +343,9 @@ describe("worker pipeline", () => {
       worker.twitch.master("channel", masterFor(""));
       prewarm(worker, true);
       await worker.text(USHER);
-      await settle(() => worker.twitch.callsOf("gql").length === 2);
-      expect(worker.twitch.callsOf("gql").map((c) => c.playerType)).toEqual([StreamType.SITE, StreamType.FRONTPAGE]);
+      // F-35: with the defaults the two android types get their tokens too
+      await settle(() => worker.twitch.callsOf("gql").length === 4);
+      expect(worker.twitch.callsOf("gql").map((c) => `${c.playerType}/${JSON.parse(c.body!).variables.platform}`)).toEqual(["site/android", "site/web", "frontpage/web", "picture-by-picture/android"]);
     });
 
     test("prewarmAtLoad off: the usher request brings no token", async () => {
@@ -412,6 +493,9 @@ ${variant}
     worker.twitch.master("channel", masterFor("frontpage-"), StreamType.FRONTPAGE);
     worker.twitch.master("channel", masterFor("picture-"), StreamType.PICTURE);
     worker.twitch.mediaPlaylist(MAIN, fixture("m3u8/media-ssai-midroll.m3u8"));
+    // F-34: the second poll waits for the tokens the first asked and reads the backups' playlists
+    worker.twitch.mediaPlaylist(FRONTPAGE, fixture("m3u8/backup-clean.m3u8"));
+    worker.twitch.mediaPlaylist(PICTURE, fixture("m3u8/backup-clean.m3u8"));
     await worker.text(USHER);
 
     await Promise.all([worker.text(MAIN), worker.text(MAIN)]);
@@ -819,6 +903,56 @@ describe("blank segments", () => {
     expect((await response.arrayBuffer()).byteLength).toBe(1137);
     expect(adRequests(worker)).toEqual([]);
     expect(blankEvents(worker)).toEqual([6]);
+  });
+
+  // F-37 (T-841, #114): after a break whose ad segments reached the player blank, the player's audio went on where it
+  // was and its video 40 s further (the hole), and the playhead stood for minutes with 32 s buffered (Firefox 161,
+  // 2026-11-27): the first playlist without blank segments restarts the player (E6's pause and play), once
+  describe("the break's end after blank segments (restartAfterBlank)", () => {
+    const live = fixture("m3u8/media-live-ts.m3u8");
+    const restarts = (worker: WorkerHarness) => worker.posted.filter((m) => m.type === "pause" || m.type === "play").map((m) => m.type);
+    const events = (worker: WorkerHarness) => worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === "blankRestart").map((m) => m.event.count);
+    // pausePlayOnBreaks off, as in the product: E6 at the break's edges would pause and play too
+    const blankBreak = async (settings: Record<string, unknown> = {}, fetched = 2) => {
+      const worker = await prerollEverywhere({ pausePlayOnBreaks: false, restartOnSequenceBack: false, restartOnRepeat: false, ...settings });
+      await worker.text(MAIN);
+      for (let i = 0; i < fetched; i++) await (await worker.fetch(AD)).arrayBuffer();
+      worker.twitch.mediaPlaylist(MAIN, live);
+      return worker;
+    };
+
+    test("blank segments fetched, then the page's playlist without ads: one pause and play, told with the count", async () => {
+      const worker = await blankBreak();
+      expect(restarts(worker)).toEqual([]);
+      expect(await worker.text(MAIN)).toBe(live);
+      await Bun.sleep(5);
+      expect(restarts(worker)).toEqual(["pause", "play", "play"]);
+      expect(events(worker)).toEqual([2]);
+      expect(await worker.text(MAIN)).toBe(live);
+      await Bun.sleep(5);
+      expect(restarts(worker)).toEqual(["pause", "play", "play"]);
+    });
+
+    test("no blank segment fetched by the player, or restartAfterBlank off: no restart", async () => {
+      const none = await blankBreak({}, 0);
+      await none.text(MAIN);
+      await Bun.sleep(5);
+      expect(restarts(none)).toEqual([]);
+      const off = await blankBreak({ restartAfterBlank: false });
+      await off.text(MAIN);
+      await Bun.sleep(5);
+      expect(restarts(off)).toEqual([]);
+      expect(events(off)).toEqual([]);
+    });
+
+    test("a blank segment fetched after the clean playlist (a request already on its way) starts no second restart", async () => {
+      const worker = await blankBreak();
+      await worker.text(MAIN);
+      await (await worker.fetch(AD)).arrayBuffer();
+      await worker.text(MAIN);
+      await Bun.sleep(5);
+      expect(events(worker)).toEqual([2]);
+    });
   });
 
   // a main playlist announcing its break (B-034) is MARKED_LIVE (T-202), but its last prefetch lines point at the first
@@ -1336,7 +1470,7 @@ describe("backup types asked together", () => {
     };
     const worker = createWorkerScope(twitch, { productDefaults: true });
     twitch.master("channel", masterFor(""));
-    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: TYPES, lowQualityFallback: false, prewarmAtLoad: false, ...settings });
+    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: TYPES, lowQualityFallback: false, prewarmAtLoad: false, androidBackups: false, ...settings });
     twitch.mediaPlaylist(MAIN, free, withAds);
     for (const type of TYPES) twitch.mediaPlaylist(playlistUrl(type), backups[type]);
     await worker.text(USHER);

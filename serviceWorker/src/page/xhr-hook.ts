@@ -18,13 +18,19 @@ function answerEmpty(xhr: XMLHttpRequest, url: string) {
   }, 0);
 }
 
-export function installXhrHook(XHR: typeof XMLHttpRequest, blockCsai: () => boolean, onBlocked: (url: string) => void) {
+// `onOpen` (T-838, F-31): each open that reaches the hook (the page's own wrapper of open may call through to it)
+export function installXhrHook(XHR: typeof XMLHttpRequest, blockCsai: () => boolean, onBlocked: (url: string) => void, onOpen?: () => void) {
   const urls = new WeakMap<XMLHttpRequest, string>();
   const open = XHR.prototype.open;
   const send = XHR.prototype.send;
 
   XHR.prototype.open = function (this: XMLHttpRequest, method: string, url: string | URL, ...rest: any[]) {
     urls.set(this, String(url));
+    try {
+      onOpen?.();
+    } catch {
+      // the diagnostic log is not worth a request
+    }
     return (open as any).call(this, method, url, ...rest);
   } as any;
 

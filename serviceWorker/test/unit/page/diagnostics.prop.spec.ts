@@ -59,7 +59,7 @@ const secretText = fc.constantFrom(
 const anyText = fc.oneof(secretText, fc.string({ maxLength: 40 }), fc.constantFrom("site", "720p60", "1080p60 (source)", "TypeError", "playlist", "usher", "channel_a", "Channel_B", ""));
 const anyNumber = fc.oneof(fc.integer({ min: -5, max: 50 }), fc.double(), fc.constantFrom(NaN, Infinity, -Infinity));
 const anyValue = fc.oneof(anyText, anyNumber, fc.boolean(), fc.constant(undefined), fc.constant(null));
-const EVENT_TYPES = ["adDetected", "backupUsed", "segmentsReplaced", "blankInserted", "whitelisted", "reloadRequested", "playerReloaded", "backupsPrewarmed", "sequenceShifted", "sequenceRestart", "segmentRepeat", "backupBehind", "channelLoaded", "adPassed", "error", "csaiBlocked", "backupTried", "requestFailed", "playlistClean", "tokenFlags", "toString", "__proto__"];
+const EVENT_TYPES = ["adDetected", "backupUsed", "segmentsReplaced", "blankInserted", "whitelisted", "reloadRequested", "playerReloaded", "backupsPrewarmed", "sequenceShifted", "sequenceRestart", "segmentRepeat", "blankRestart", "backupBehind", "channelLoaded", "adPassed", "error", "csaiBlocked", "backupTried", "requestFailed", "playlistClean", "tokenFlags", "toString", "__proto__"];
 const anyPlayerType = fc.oneof(anyValue, fc.constantFrom("site", "popout", "frontpage", "picture-by-picture", "autoplay"));
 
 const action = fc.oneof(

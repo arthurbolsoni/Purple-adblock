@@ -21,7 +21,12 @@
 // "fakeBehind" entry. With `merge` (ms, soak.py --fake-merge, T-836) the windows make Purple merge instead: the
 // player's own playlists get every PROGRAM-DATE-TIME moved by that much (the page's dates apart from the backups',
 // B-057), and each backup playlist gets its last segment titled as an ad, so no backup is clean and Purple gives the
-// page's playlist with its ad segments replaced by the backups' (E5).
+// page's playlist with its ad segments replaced by the backups' (E5). With `sour` (s, soak.py --fake-sour, T-839) each
+// backup playlist URL comes clean inside a window for `sour` s after its first answer there, then with its last segment
+// titled as an ad (a "fakeSour" entry the first time): every backup type gets ads a few seconds after it came clean, as
+// in the stitched midroll of #114, and Purple goes from type to type (F-10, a new token for each).
+// With `backupAds` (soak.py --fake-backup-ads, T-838) every backup playlist inside a window has all its segments
+// titled as ads, like the page's: no backup is clean and none has a live segment for the merge, as in #113's breaks.
 (() => {
   const channel = new BroadcastChannel("purple-e2e");
   const id = Math.random().toString(36).slice(2, 8);
@@ -233,7 +238,25 @@
     const at = body.lastIndexOf("#EXTINF:");
     return at < 0 ? body : body.slice(0, at) + body.slice(at).replace(/^(#EXTINF:[^,\n]*,).*$/m, (line, head) => head + "Amazon|e2e-fake-break");
   };
+  // T-839: per window and backup URL, the time of its first answer inside the window
+  const sourSince = new Map();
+  const fakeSour = (url, r) =>
+    r.text().then((body) => {
+      const key = Math.floor((Date.now() - fake.start) / (fake.every * 1000)) + "|" + url;
+      if (!sourSince.has(key)) sourSince.set(key, Date.now());
+      const sour = Date.now() - sourSince.get(key) >= fake.sour * 1000;
+      if (sour && sourSince.get(key + "|posted") == null) {
+        sourSince.set(key + "|posted", 1);
+        post({ kind: "fakeSour", url });
+      }
+      if (sourSince.size > 2000) sourSince.clear();
+      return new Response(sour ? lastAsAd(body) : body, { status: r.status, statusText: r.statusText, headers: r.headers });
+    });
   const fakeBreak = (url, r) => {
+    if (fake && fake.backupAds && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) {
+      return r.text().then((body) => new Response(asAds(body), { status: r.status, statusText: r.statusText, headers: r.headers }));
+    }
+    if (fake && fake.sour && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) return fakeSour(url, r);
     if (fake && fake.merge && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) {
       return r.text().then((body) => new Response(lastAsAd(body), { status: r.status, statusText: r.statusText, headers: r.headers }));
     }

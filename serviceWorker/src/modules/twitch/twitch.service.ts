@@ -55,8 +55,10 @@ export class TwitchService {
     // retries once with the full query. `platform` is "android" for autoplay (F-09).
     // F-31 (T-606): a request without an integrity token, and one that gives no token (with the HTTP status of the last
     // answer, 0 when none came), are told to the page's diagnostic log
-    async playbackAccessToken(channelName: string, playerType: string, integrityToken: string, platform = "web"): Promise<{ token: string; signature: string }> {
-        if (!(integrityToken || this.scope.gqlHeaders?.["Client-Integrity"])) this.failed(channelName, "integrity", 0, playerType);
+    // `named` (F-35): the backup type the request is for in the diagnostic log, when it is not the playerType alone
+    // (site@android asks for site with platform android)
+    async playbackAccessToken(channelName: string, playerType: string, integrityToken: string, platform = "web", named = playerType): Promise<{ token: string; signature: string }> {
+        if (!(integrityToken || this.scope.gqlHeaders?.["Client-Integrity"])) this.failed(channelName, "integrity", 0, named);
         const variables = { isLive: true, login: channelName, isVod: false, vodID: "", playerType, platform };
         const seen = { status: 0 };
         try {
@@ -70,11 +72,11 @@ export class TwitchService {
             const full = await this.gql({ operationName: "PlaybackAccessToken_Template", query: PLAYBACK_ACCESS_TOKEN_QUERY, variables }, integrityToken, seen);
             if (full) return full;
         } catch (e) {
-            this.failed(channelName, "token", seen.status, playerType);
+            this.failed(channelName, "token", seen.status, named);
             throw e;
         }
-        this.failed(channelName, "token", seen.status, playerType);
-        throw new Error(`PlaybackAccessToken: no token for ${playerType}`);
+        this.failed(channelName, "token", seen.status, named);
+        throw new Error(`PlaybackAccessToken: no token for ${named}`);
     }
 
     // the token from either answer shape: { data: { streamPlaybackAccessToken } } or { streamPlaybackAccessToken } (embed).

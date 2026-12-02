@@ -77,6 +77,19 @@ describe("page fetch hook", () => {
     await tick();
   });
 
+  // T-838: the page counts the calls that reach the hook (the conflict check of the diagnostic log); a counter that
+  // throws does not stop the request
+  test("onCall once per call, any URL; one that throws does not stop the request", async () => {
+    const response = new Response("x");
+    let calls = 0;
+    const counted = createFetchHook((async () => response) as any, { onIntegrity: () => {}, onCall: () => calls++ });
+    await counted("https://www.twitch.tv/x");
+    await counted(INTEGRITY);
+    expect(calls).toBe(2);
+    const throwing = createFetchHook((async () => response) as any, { onIntegrity: () => {}, onCall: () => { throw new Error("boom"); } });
+    expect(await throwing("https://www.twitch.tv/x")).toBe(response);
+  });
+
   test("a network error from the original fetch reaches the page unchanged", async () => {
     const error = new TypeError("Failed to fetch");
     const { hooked } = setup(() => Promise.reject(error));

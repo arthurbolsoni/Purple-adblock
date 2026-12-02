@@ -220,6 +220,93 @@ describe("SourceBuffer removals", () => {
   });
 });
 
+// F-33 (T-839): a <video> stuck at the end of a buffered range with media after a hole is moved past the hole, until a
+// setSettings turns jumpBufferGaps off (real timers: about 1.5 s for each case)
+describe("holes in the buffer", () => {
+  const stuckVideo = () => {
+    const video: any = document.createElement("video");
+    let time = 48;
+    Object.defineProperties(video, {
+      paused: { value: false, configurable: true },
+      seeking: { value: false, configurable: true },
+      ended: { value: false, configurable: true },
+      currentTime: { get: () => time, set: (value: number) => (time = value), configurable: true },
+      buffered: { value: { length: 2, start: (i: number) => [38.04, 50.05][i], end: (i: number) => [48.04, 66.03][i] }, configurable: true },
+    });
+    document.body.appendChild(video);
+    return video;
+  };
+
+  test("moved over by default, left with jumpBufferGaps off", async () => {
+    const on = stuckVideo();
+    try {
+      await Bun.sleep(1700);
+      expect(on.currentTime).toBeCloseTo(50.1, 5);
+    } finally {
+      on.remove();
+    }
+    window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "", jumpBufferGaps: false } }, "*");
+    await Bun.sleep(5);
+    const off = stuckVideo();
+    try {
+      await Bun.sleep(1700);
+      expect(off.currentTime).toBe(48);
+    } finally {
+      off.remove();
+      window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "" } }, "*");
+      await Bun.sleep(5);
+    }
+  });
+});
+
+// F-36 (T-841): a <video> that plays, holds 8 s or more ahead and does not move for 6 s gets the Twitch player's pause
+// and play with restartStuckPlayer on; off by default, left alone (real timers: about 7 s for each case)
+describe("a player that holds media and does not play it", () => {
+  const stuckPlayer = () => {
+    const calls: string[] = [];
+    const player = { pause: () => calls.push("pause"), play: () => (calls.push("play"), Promise.resolve()) };
+    const root: any = document.createElement("div");
+    root.id = "root";
+    root["__reactContainer$stuck"] = { stateNode: null, child: { stateNode: { setPlayerActive() {}, props: { mediaPlayerInstance: { playerInstance: player } } } } };
+    document.body.appendChild(root);
+    const video: any = document.createElement("video");
+    const begun = Date.now();
+    Object.defineProperties(video, {
+      paused: { value: false, configurable: true },
+      ended: { value: false, configurable: true },
+      seeking: { value: false, configurable: true },
+      currentTime: { get: () => 0.02, set: () => {}, configurable: true },
+      buffered: { get: () => ({ length: 1, start: () => 0.02, end: () => 3 + (Date.now() - begun) / 1000 }), configurable: true },
+    });
+    document.body.appendChild(video);
+    return { calls, remove: () => (video.remove(), root.remove()) };
+  };
+
+  test("left alone by default", async () => {
+    const stuck = stuckPlayer();
+    try {
+      await Bun.sleep(7200);
+      expect(stuck.calls).toEqual([]);
+    } finally {
+      stuck.remove();
+    }
+  }, 12_000);
+
+  test("paused and played once with restartStuckPlayer on", async () => {
+    window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "", restartStuckPlayer: true } }, "*");
+    await Bun.sleep(5);
+    const stuck = stuckPlayer();
+    try {
+      await Bun.sleep(7200);
+      expect(stuck.calls).toEqual(["pause", "play"]);
+    } finally {
+      stuck.remove();
+      window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "" } }, "*");
+      await Bun.sleep(5);
+    }
+  }, 12_000);
+});
+
 describe("worker registry", () => {
   const settings = { whitelist: ["other"], toggleProxy: false, proxyUrl: "" };
   let second: FakeWorker;
@@ -537,6 +624,35 @@ describe("diagnostic log", () => {
     const conflicts = posted.flatMap((m) => m.entries).filter((e: any) => e.channel === "channel_b" && e.type === "conflict");
     expect(conflicts.map((e: any) => e.data)).toContainEqual({ what: "fetch", when: "after" });
     expect(conflicts.map((e: any) => e.data)).not.toContainEqual({ what: "worker", when: "after" });
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
+  });
+
+  // T-838: on twitch.tv the page itself wraps fetch and XMLHttpRequest.prototype.open after Purple, calling through to
+  // Purple's hooks (Firefox 161, a profile with Purple alone, 2026-11-27): no conflict while the page's calls still
+  // reach them since the last load
+  test("a script that wraps fetch and XHR open after Purple and calls through: no conflict after", async () => {
+    const hookedFetch = window.fetch;
+    const hookedOpen = XMLHttpRequest.prototype.open;
+    window.fetch = function (this: any, ...args: any[]) {
+      return (hookedFetch as any).apply(this, args);
+    } as any;
+    XMLHttpRequest.prototype.open = function (this: any, ...args: any[]) {
+      return (hookedOpen as any).apply(this, args);
+    } as any;
+    try {
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_c", at: 1 } });
+      await window.fetch("https://gql.twitch.tv/gql", { method: "POST", body: "{}" }).catch(() => {});
+      new XMLHttpRequest().open("GET", "https://www.twitch.tv/x");
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_d", at: 2 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_d", at: 3 } });
+    } finally {
+      window.fetch = hookedFetch;
+      XMLHttpRequest.prototype.open = hookedOpen;
+    }
+    await settle();
+    const after = posted.flatMap((m) => m.entries).filter((e: any) => e.channel === "channel_d" && e.type === "conflict" && e.data.when === "after");
+    expect(posted.flatMap((m) => m.entries).some((e: any) => e.channel === "channel_d" && e.type === "load")).toBe(true);
+    expect(after).toEqual([]);
     worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { reloadTwitchPlayer } from "../../../src/page/player-reload";
+import { pausePlayTwitchPlayer, reloadTwitchPlayer } from "../../../src/page/player-reload";
 
 // A React fiber tree as Twitch's page has it: the player component (setPlayerActive, props.mediaPlayerInstance) and
 // the player state component (setSrc, setInitialPlaybackSettings) somewhere under #root.
@@ -51,5 +51,30 @@ describe("reloadTwitchPlayer (T-601)", () => {
       throw new Error("renamed");
     };
     expect(reloadTwitchPlayer(page.doc, page.storage)).toBe(false);
+  });
+});
+
+// F-36 (T-841): the Twitch player's own pause and play, from the page
+describe("pausePlayTwitchPlayer (T-841)", () => {
+  const withPlayer = (player: any) => {
+    const holder = { setPlayerActive() {}, props: { mediaPlayerInstance: { playerInstance: player } } };
+    const root: any = { "__reactContainer$x1y2": fiber(null, fiber({}, fiber(holder))) };
+    return { querySelector: (selector: string) => (selector === "#root" ? root : null) };
+  };
+
+  test("pauses, then plays, the player under #root", () => {
+    const calls: string[] = [];
+    const doc = withPlayer({ pause: () => calls.push("pause"), play: () => (calls.push("play"), Promise.resolve()) });
+    expect(pausePlayTwitchPlayer(doc)).toBe(true);
+    expect(calls).toEqual(["pause", "play"]);
+  });
+
+  test("no #root, no player, or a pause that throws: false, and nothing reaches the page", () => {
+    expect(pausePlayTwitchPlayer({ querySelector: () => null })).toBe(false);
+    expect(pausePlayTwitchPlayer(withPlayer({}))).toBe(false);
+    const throwing = withPlayer({ pause: () => { throw new Error("boom"); }, play: () => Promise.resolve() });
+    expect(pausePlayTwitchPlayer(throwing)).toBe(false);
+    const rejecting = withPlayer({ pause() {}, play: () => Promise.reject(new Error("not allowed")) });
+    expect(pausePlayTwitchPlayer(rejecting)).toBe(true);
   });
 });

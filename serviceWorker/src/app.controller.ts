@@ -58,6 +58,8 @@ export class AppController {
     return this.appService.isBlankSegment(url);
   })
   async onBlankSegment(): Promise<Response> {
+    // F-37: the player got a blank segment; the first playlist without them restarts it
+    this.appService.blankAnswered();
     return blankSegment();
   }
 

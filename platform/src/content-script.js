@@ -22,7 +22,7 @@ function injectBundle() {
 }
 
 // stored settings the page and the worker read (docs/feat.md, "Settings")
-const SETTINGS_KEYS = ["whitelist", "toggleProxy", "proxyUrl", "debug", "blockCsai", "backupPlayerTypes", "lowQualityFallback", "pinBackupPlayerType", "stripFallback", "forcePopoutToken", "reloadAfterAd", "pausePlayDelayMs", "prewarmBackups", "stripAdMarkers", "pausePlayOnBreaks", "prewarmAtLoad", "alignBackupSequence", "alignByLiveSequence", "restartOnSequenceBack", "restartOnRepeat", "skipBackupBehind", "parallelBackupFetch", "widenBufferRemovals", "diagnostics"];
+const SETTINGS_KEYS = ["whitelist", "toggleProxy", "proxyUrl", "debug", "blockCsai", "backupPlayerTypes", "lowQualityFallback", "pinBackupPlayerType", "stripFallback", "forcePopoutToken", "reloadAfterAd", "pausePlayDelayMs", "prewarmBackups", "stripAdMarkers", "pausePlayOnBreaks", "prewarmAtLoad", "alignBackupSequence", "alignByLiveSequence", "restartOnSequenceBack", "restartOnRepeat", "skipBackupBehind", "parallelBackupFetch", "awaitPendingTokens", "restartAfterBlank", "androidBackups", "widenBufferRemovals", "jumpBufferGaps", "restartStuckPlayer", "diagnostics"];
 
 // F-31 (T-607): the page's diagnostic entries ({ type: "purpleDiag", entries }) go to the background script, which
 // checks and stores them (app/diagnostics.js). Twitch's scripts share the page window and can post the same message,

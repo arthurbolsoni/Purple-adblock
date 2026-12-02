@@ -5,7 +5,9 @@ import { createFetchHook } from "./page/fetch-hook";
 import { runGqlRequest } from "./page/gql-bridge";
 import { installXhrHook } from "./page/xhr-hook";
 import { installBufferRemovalWidening } from "./page/buffer-removal";
-import { reloadTwitchPlayer } from "./page/player-reload";
+import { installGapJump } from "./page/gap-jump";
+import { pausePlayTwitchPlayer, reloadTwitchPlayer } from "./page/player-reload";
+import { installStuckRestart } from "./page/stuck-restart";
 import { WorkerRegistry } from "./page/worker-registry";
 import { AdState } from "./page/ad-state";
 import { Diagnostics } from "./page/diagnostics";
@@ -27,6 +29,11 @@ let forcePopoutToken = true;
 // F-29: removals from a SourceBuffer with both tracks leave nothing outside the buffered range (default on, so the
 // userscript does it too)
 let widenBufferRemovals = true;
+// F-33: the page's <video> stuck at a hole in its buffer is moved past it (default on, so the userscript does it too)
+let jumpBufferGaps = true;
+// F-36: the page's player that holds media ahead and does not play it is paused and played (default off: not seen
+// ending a frozen load yet, T-841)
+let restartStuckPlayer = false;
 const csaiBlocked: Record<string, number> = {};
 
 (function () {
@@ -118,18 +125,33 @@ const csaiBlocked: Record<string, number> = {};
     global.request = fetch;
     // T-402: every worker may send its GQL requests through the page (replayed to workers created later)
     registry.broadcast({ funcName: "setGqlBridge", value: true });
+    // T-838 (F-31): the calls that reached Purple's fetch and XHR hooks, and how many the last conflict check had seen
+    const calls = { fetch: 0, xhr: 0 };
+    const checked = { fetch: 0, xhr: 0 };
     const fetchHook = createFetchHook(global.request, {
       onIntegrity: (body) => registry.broadcast({ funcName: "setIntegrity", value: body }),
       onGqlHeaders: (headers) => registry.broadcast({ funcName: "setGqlHeaders", value: headers }),
       forcePopoutToken: () => forcePopoutToken,
       blockCsai: () => blockCsai,
       onCsaiBlocked,
+      onCall: () => calls.fetch++,
     });
     global.fetch = fetchHook;
-    installXhrHook(XMLHttpRequest, () => blockCsai, onCsaiBlocked);
-    // F-31: at each load, whether another script has replaced Purple's hooks since
+    installXhrHook(XMLHttpRequest, () => blockCsai, onCsaiBlocked, () => calls.xhr++);
+    // F-31: at each load, whether another script has replaced Purple's hooks since. T-838: twitch.tv wraps fetch and
+    // XHR open after Purple and calls through to its hooks (Firefox 161, 2026-11-27): a hook replaced counts as kept
+    // when calls reached it since the last check (the load before)
     const xhrOpen = XMLHttpRequest.prototype.open;
-    diagnostics.setHooked(() => ({ worker: window.Worker === WorkerInjector, fetch: window.fetch === fetchHook, xhr: XMLHttpRequest.prototype.open === xhrOpen }));
+    const reached = (what: "fetch" | "xhr") => {
+      const yes = calls[what] > checked[what];
+      checked[what] = calls[what];
+      return yes;
+    };
+    diagnostics.setHooked(() => {
+      const fetchReached = reached("fetch");
+      const xhrReached = reached("xhr");
+      return { worker: window.Worker === WorkerInjector, fetch: window.fetch === fetchHook || fetchReached, xhr: XMLHttpRequest.prototype.open === xhrOpen || xhrReached };
+    });
   }
 
   // T-301: blocked requests counted per break type (`bp`: preroll, midroll)
@@ -218,6 +240,16 @@ const csaiBlocked: Record<string, number> = {};
   declareEventWindow();
   integrity();
   installBufferRemovalWidening(window, () => widenBufferRemovals);
+  installGapJump({ document, timers: window }, () => jumpBufferGaps, (seconds, video) => diagnostics.gapJumped(seconds, video));
+  installStuckRestart(
+    { document, timers: window },
+    () => restartStuckPlayer,
+    () => pausePlayTwitchPlayer(),
+    (seconds, ahead) => {
+      diagnostics.stuckRestarted(seconds, ahead);
+      recordEvent({ type: "stuckRestart", count: Math.round(seconds), at: Date.now() });
+    },
+  );
   diagnostics.install();
 
   function declareEventWindow() {
@@ -228,6 +260,8 @@ const csaiBlocked: Record<string, number> = {};
         blockCsai = event.data.value?.blockCsai !== false;
         forcePopoutToken = event.data.value?.forcePopoutToken !== false;
         widenBufferRemovals = event.data.value?.widenBufferRemovals !== false;
+        jumpBufferGaps = event.data.value?.jumpBufferGaps !== false;
+        restartStuckPlayer = event.data.value?.restartStuckPlayer === true;
         if (debug && !window.__purple) window.__purple = { events: [] };
         // F-31: `diagnostics` (default on) and the whitelist, whose channels' ads are expected
         diagnostics.setSettings(event.data.value);

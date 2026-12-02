@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { DEFAULT_BACKUP_PLAYER_TYPES, Player } from "../../../../src/modules/player/player";
+import { ANDROID_BACKUP_TYPES, DEFAULT_BACKUP_PLAYER_TYPES, Player } from "../../../../src/modules/player/player";
+import { tokenParams } from "../../../../src/modules/stream/backup-type";
 import { Stream } from "../../../../src/modules/stream/stream";
 import { StreamType } from "../../../../src/modules/stream/interface/stream.enum";
 import { fixture } from "../../../harness/fixtures";
@@ -276,7 +277,7 @@ describe("Player.onFetch", () => {
     const frontpageUrl = "https://video-weaver.example.hls.ttvnw.net/v1/playlist/frontpage-chunked.m3u8";
     const context = makeContext({ [frontpageUrl]: LIVE });
     const player = new Player(context);
-    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false });
+    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false, androidBackups: false });
     player.setChannel("channel");
     player.currentStream().setStreamAccess(master("frontpage"), StreamType.FRONTPAGE);
 
@@ -290,7 +291,7 @@ describe("Player.onFetch", () => {
     const context = makeContext({ [url720]: LIVE });
     const player = new Player(context);
     player.quality = "720p60";
-    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false });
+    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false, androidBackups: false });
     player.setChannel("channel");
     player.currentStream().setStreamAccess(master("frontpage"), StreamType.FRONTPAGE);
 
@@ -366,8 +367,8 @@ describe("Player.onFetch", () => {
     };
 
     const out = await player.onFetch(ADS);
-    // T-405: F-09 order, autoplay last (lowQualityFallback is on by default)
-    expect(requested).toEqual([...DEFAULT_BACKUP_PLAYER_TYPES, StreamType.AUTOPLAY]);
+    // T-405: F-09 order, autoplay last (lowQualityFallback is on by default); F-35: the android types before it
+    expect(requested).toEqual(["site@android", StreamType.SITE, StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
     expect(out).toContain("https://seg.example/ad-100.ts");
     expect(player.freeStream).toBe(false);
   });
@@ -397,7 +398,7 @@ describe("contaminated backup types", () => {
     jest.useFakeTimers();
     const player = new Player(makeContext());
     player.setChannel("channel");
-    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.POPOUT], lowQualityFallback: false });
+    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.POPOUT], lowQualityFallback: false, androidBackups: false });
     player.currentStream().createStreamAccess = async () => {};
     const tried: string[] = [];
     player.fetchm3u8ByStreamType = async (type) => {
@@ -416,6 +417,58 @@ describe("contaminated backup types", () => {
 describe("default backup order", () => {
   test("the types that give 720p come first, then picture-by-picture (360p), autoplay last", () => {
     expect(DEFAULT_BACKUP_PLAYER_TYPES).toEqual([StreamType.SITE, StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, StreamType.PICTURE]);
-    expect(new Player(makeContext()).backupPlayerTypes().slice(-2)).toEqual([StreamType.PICTURE, StreamType.AUTOPLAY]);
+    expect(new Player(makeContext()).backupPlayerTypes().slice(-3)).toEqual([StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
+    const web = new Player(makeContext());
+    web.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", androidBackups: false });
+    expect(web.backupPlayerTypes().slice(-2)).toEqual([StreamType.PICTURE, StreamType.AUTOPLAY]);
+  });
+
+  // F-35 (T-838): logged in, at page prerolls, every type asked with platform android had no ads while every web type
+  // but picture-by-picture had; logged out picture-by-picture@android had none (2026-11-27)
+  // site@android first: it lists the source quality, logged in it had no ad segments at any break measured, and logged
+  // out it has what site has; a logged-in break whose web types came clean for a few seconds each went from type to type
+  // (4.7 s of still picture and a restart, soak of 2026-11-27). picture-by-picture@android (360p) after the list
+  test("androidBackups (default on): site@android first, picture-by-picture@android after the list, autoplay last; off: none", () => {
+    expect(ANDROID_BACKUP_TYPES).toEqual(["site@android", "picture-by-picture@android"]);
+    expect(new Player(makeContext()).backupPlayerTypes()).toEqual([
+      "site@android",
+      StreamType.SITE,
+      StreamType.POPOUT,
+      StreamType.FRONTPAGE,
+      StreamType.MOBILE_WEB,
+      StreamType.EMBED,
+      StreamType.PICTURE,
+      "picture-by-picture@android",
+      StreamType.AUTOPLAY,
+    ]);
+    const off = new Player(makeContext());
+    off.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", androidBackups: false });
+    expect(off.backupPlayerTypes()).toEqual([...DEFAULT_BACKUP_PLAYER_TYPES, StreamType.AUTOPLAY]);
+  });
+
+  test("a list of the setting: site@android before it, picture-by-picture@android after; a list that names one of them keeps its place, once", () => {
+    const short = new Player(makeContext());
+    short.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.SITE, StreamType.FRONTPAGE], lowQualityFallback: false });
+    expect(short.backupPlayerTypes()).toEqual(["site@android", StreamType.SITE, StreamType.FRONTPAGE, "picture-by-picture@android"]);
+    const named = new Player(makeContext());
+    named.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.SITE, "site@android", "picture-by-picture@android", StreamType.PICTURE], lowQualityFallback: false });
+    expect(named.backupPlayerTypes()).toEqual([StreamType.SITE, "site@android", "picture-by-picture@android", StreamType.PICTURE]);
+  });
+
+  // F-10: the type of the last clean backup given goes first, an android one too
+  test("a pinned android type goes first", async () => {
+    jest.useFakeTimers();
+    const player = new Player(makeContext());
+    player.setChannel("channel");
+    player.currentStream().createStreamAccess = async () => {};
+    player.fetchm3u8ByStreamType = async (type) => (type === "site@android" ? { data: LIVE, dump: [LIVE], contaminated: false } : { data: null, dump: [ADS], contaminated: true });
+    expect(await player.onFetch(ADS)).toBe(LIVE);
+    expect(player.backupPlayerTypes()[0]).toBe("site@android");
+  });
+
+  test("tokenParams: the playerType and platform of a backup type", () => {
+    expect(tokenParams("site@android")).toEqual({ playerType: "site", platform: "android" });
+    expect(tokenParams(StreamType.AUTOPLAY)).toEqual({ playerType: "autoplay", platform: "android" });
+    expect(tokenParams(StreamType.POPOUT)).toEqual({ playerType: "popout", platform: "web" });
   });
 });

@@ -17,7 +17,7 @@ import { AUDIO, VIDEO } from "./buffer-removal";
 import { StreamType } from "../modules/stream/interface/stream.enum";
 
 export type DiagLevel = "info" | "warn" | "error";
-export type DiagType = "load" | "breakStart" | "breakEnd" | "adPassed" | "stall" | "restart" | "decode" | "playerError" | "error" | "backupTry" | "request" | "avsync" | "quality" | "token" | "conflict";
+export type DiagType = "load" | "breakStart" | "breakEnd" | "adPassed" | "stall" | "restart" | "decode" | "playerError" | "error" | "backupTry" | "request" | "avsync" | "quality" | "token" | "conflict" | "gapJump";
 export type DiagValue = string | number | boolean;
 export type DiagEntry = { at: number; channel: string; level: DiagLevel; type: DiagType; data?: Record<string, DiagValue> };
 
@@ -59,7 +59,8 @@ const codecs: Check = (value) => {
 };
 // Twitch's quality names (160p30 to 1080p60, audio_only), without " (source)"
 const QUALITY = /^(?:[0-9]{3,4}p[0-9]{0,3}|audio_only|chunked)$/;
-const BACKUPS = Object.values(StreamType) as string[];
+// F-35: the backup types asked with platform android
+const BACKUPS = [...(Object.values(StreamType) as string[]), `${StreamType.SITE}@android`, `${StreamType.PICTURE}@android`];
 const httpStatus: Check = (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999 ? value : undefined);
 // seconds with a sign, 2 decimals
 const offset: Check = (value) => (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 3600 ? Math.round(value * 100) / 100 || 0 : undefined);
@@ -80,7 +81,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   },
   adPassed: { via: oneOf("segments", "ui"), segments: count },
   stall: { track: oneOf("video", "audio", "both", "unknown"), seconds, purple: flag, hidden: flag },
-  restart: { why: oneOf("sequenceBack", "segmentRepeat"), count },
+  restart: { why: oneOf("sequenceBack", "segmentRepeat", "stuck", "afterBlank"), count },
   decode: {
     codec: codecs,
     width: count,
@@ -97,6 +98,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   quality: { name: either(matching(QUALITY), oneOf("auto")) },
   token: { hideAds: flag, showAds: flag, serverAds: flag, adblock: flag },
   conflict: { what: oneOf("worker", "fetch", "xhr"), when: oneOf("before", "after") },
+  gapJump: { track: oneOf("video", "audio", "both", "unknown"), seconds },
 };
 
 // the keys of each type, the table the store and the formatter keep too (platform/src/app/diagnostics.js,
@@ -380,10 +382,11 @@ export class Diagnostics {
           return;
         case "sequenceRestart":
         case "segmentRepeat":
+        case "blankRestart":
           this.purpleAt = this.now();
           if (current) current.restarts++;
           this.scheduleAv("restart");
-          return this.add("restart", "info", { why: event.type === "sequenceRestart" ? "sequenceBack" : "segmentRepeat", count: event.count }, channel);
+          return this.add("restart", "info", { why: event.type === "sequenceRestart" ? "sequenceBack" : event.type === "segmentRepeat" ? "segmentRepeat" : "afterBlank", count: event.count }, channel);
         case "adPassed":
           return this.passedSegments(Number(count(event.count) ?? 0), channel);
         case "error":
@@ -419,6 +422,26 @@ export class Diagnostics {
     this.guard(() => {
       this.purpleAt = this.now();
       this.scheduleAv("restart");
+    });
+  }
+
+  // F-36 (T-841): the page restarted a player that stood with media ahead (page/stuck-restart.ts): a restart line with
+  // the whole seconds it stood, and the measure after a restart
+  stuckRestarted(seconds: number, _ahead: number) {
+    this.guard(() => {
+      if (!this.enabled) return;
+      this.purpleAt = this.now();
+      this.scheduleAv("restart");
+      this.add("restart", "warn", { why: "stuck", count: Math.round(seconds) }, this.channel());
+    });
+  }
+
+  // F-33 (T-839): the page's <video> moved over a hole in its buffer (page/gap-jump.ts), told before the move: the
+  // track whose buffer ends at the playhead
+  gapJumped(seconds: number, video: any) {
+    this.guard(() => {
+      if (!this.enabled) return;
+      this.add("gapJump", "warn", { track: this.trackOf(video), seconds }, this.channel());
     });
   }
 
@@ -836,16 +859,21 @@ export class Diagnostics {
     return [...new Set(codecs)].join(",").slice(0, 120);
   }
 
-  // the audio SourceBuffer's buffered end minus the video's, with one of each (TS); none with one SourceBuffer for both
+  // the audio SourceBuffer's buffered end minus the video's, with one of each (TS); none with one SourceBuffer for both.
+  // T-839: each end is the end of the range that holds the playhead (else the first one after it, else the last one):
+  // after a restart the timeline starts over at 0 and a few ms of the old one can stay past the new ranges
   private avOffset(video: any): number | null {
     const buffers = this.buffersOf(video);
     const audio = buffers.filter(({ type }) => kindOf(type) === "audio");
     const picture = buffers.filter(({ type }) => kindOf(type) === "video");
     if (audio.length !== 1 || picture.length !== 1) return null;
+    const time = Number(video?.currentTime);
     const end = (buffer: any): number | null => {
       try {
         const ranges = buffer.buffered;
-        return ranges && ranges.length ? Number(ranges.end(ranges.length - 1)) : null;
+        if (!ranges || !ranges.length) return null;
+        if (Number.isFinite(time)) for (let i = 0; i < ranges.length; i++) if (Number(ranges.end(i)) >= time - EDGE_S) return Number(ranges.end(i));
+        return Number(ranges.end(ranges.length - 1));
       } catch {
         return null;
       }

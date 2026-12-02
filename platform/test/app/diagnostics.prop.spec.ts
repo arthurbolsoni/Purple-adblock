@@ -32,6 +32,7 @@ const DATA_KEYS: Record<string, string[]> = {
   quality: ["name"],
   token: ["hideAds", "showAds", "serverAds", "adblock"],
   conflict: ["what", "when"],
+  gapJump: ["track", "seconds"],
 };
 const TYPES = Object.keys(DATA_KEYS);
 const KEYS = [...new Set(Object.values(DATA_KEYS).flat())];

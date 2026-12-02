@@ -113,6 +113,31 @@ ${H}/live-2.ts
     const seen = await run({ start: Date.now() - 40_000, every: 60, length: 30 });
     expect(seen[MAIN]).toBe(LIVE);
   });
+
+  // T-838: with backupAds every backup playlist inside a window is all ads; outside, as the server sent it
+  test("backupAds: inside a window the backup all ads, outside untouched", async () => {
+    const inside = await run({ start: Date.now() - 1000, every: 60, length: 30, backupAds: true });
+    expect(inside[BACKUP].match(/^#EXTINF:.*$/gm)).toEqual(["#EXTINF:2.000,Amazon|e2e-fake-break", "#EXTINF:2.000,Amazon|e2e-fake-break"]);
+    const outside = await run({ start: Date.now() - 40_000, every: 60, length: 30, backupAds: true });
+    expect(outside[BACKUP]).toBe(LIVE);
+  });
+
+  // T-839: a backup comes clean for `sour` s after its first answer in the window, then with its last segment as an ad
+  test("sour: a backup clean before `sour` s, its last segment an ad after", async () => {
+    const clean = await run({ start: Date.now() - 1000, every: 60, length: 30, sour: 60 });
+    expect(clean[BACKUP]).toBe(LIVE);
+    class Channel {
+      postMessage() {}
+    }
+    const scope: any = { fetch: async () => new Response(LIVE), addEventListener: () => {}, __e2eFakeBreaks: { start: Date.now() - 1000, every: 60, length: 30, sour: 0.005 } };
+    new Function("self", "BroadcastChannel", "console", SOURCE)(scope, Channel, { log() {}, warn() {}, error() {} });
+    const first = await (await scope.fetch(BACKUP)).text();
+    await Bun.sleep(10);
+    const later = await (await scope.fetch(BACKUP)).text();
+    expect(first).toBe(LIVE);
+    expect(later.match(/^#EXTINF:.*$/gm)).toEqual(["#EXTINF:2.000,live", "#EXTINF:2.000,Amazon|e2e-fake-break"]);
+    expect(later).toContain(`#EXT-X-TWITCH-PREFETCH:${H}/live-3.ts`);
+  });
 });
 
 describe("worker logger: the player's playlist requests (T-831)", () => {

@@ -104,7 +104,10 @@ export class FakeTwitch {
         status = configured.status;
         return configured.body;
       }
-      return { data: { streamPlaybackAccessToken: { value: tokenFor(type), signature: sigFor(type), __typename: "PlaybackAccessToken" } } };
+      // F-35: a type asked with another platform than its own (autoplay: android, the others: web) is <type>@<platform>
+      const platform = op.variables?.platform;
+      const named = platform && platform !== (type === "autoplay" ? "android" : "web") ? `${type}@${platform}` : type;
+      return { data: { streamPlaybackAccessToken: { value: tokenFor(named), signature: sigFor(named), __typename: "PlaybackAccessToken" } } };
     });
 
     return Response.json(Array.isArray(body) ? replies : replies[0], { status });

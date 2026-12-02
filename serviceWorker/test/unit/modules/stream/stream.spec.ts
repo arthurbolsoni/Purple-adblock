@@ -143,6 +143,20 @@ describe("Stream.createStreamAccess", () => {
     expect(stream.serverList[0].urlList).toHaveLength(3);
   });
 
+  // F-35 (T-838): a backup type named <playerType>@android asks the token for that playerType with platform android, and
+  // its server keeps the full name
+  test("site@android: the token for site with platform android, the server stored as site@android", async () => {
+    const context = makeContext((url) =>
+      url.startsWith("https://gql.twitch.tv/gql") ? Response.json({ data: { streamPlaybackAccessToken: { value: "{}", signature: "SIG" } } }) : new Response(MASTER),
+    );
+    const stream = new Stream("channel", context);
+    await stream.createStreamAccess("site@android", "INTEGRITY", "android");
+    const body = JSON.parse(context.requests[0].init.body);
+    expect(body.variables).toMatchObject({ playerType: "site", platform: "android" });
+    expect(stream.getStreamByStreamType("site@android")).toHaveLength(1);
+    expect(stream.getStreamByStreamType(StreamType.SITE)).toHaveLength(0);
+  });
+
   // T-105
   test("two concurrent calls for one playerType make one token and one usher request, and store one server", async () => {
     const context = makeContext((url) =>

@@ -23,6 +23,8 @@ export type FetchHookHandlers = {
   // T-301 (F-04): requests to edge.ads.twitch.tv get an empty 200 in the page while this returns true
   blockCsai?: () => boolean;
   onCsaiBlocked?: (url: string) => void;
+  // T-838 (F-31): each call that reaches the hook (the page's own wrapper of fetch may call through to it)
+  onCall?: () => void;
 };
 
 export { urlOf };
@@ -73,6 +75,11 @@ export function popoutTokenBody(body: string): string {
 export function createFetchHook(original: typeof fetch, handlers: FetchHookHandlers) {
   let known: Record<string, string> = {};
   return async function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    try {
+      handlers.onCall?.();
+    } catch {
+      // the diagnostic log is not worth a request
+    }
     try {
       if (handlers.onGqlHeaders && isTarget(input, GQL)) {
         const merged = { ...known, ...gqlHeaders(input, init) };

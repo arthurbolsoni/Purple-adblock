@@ -830,6 +830,37 @@ describe("the audio and the video buffered (avsync)", () => {
     expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
   });
 
+  // T-839 (#114): after a restart the player's timeline starts over at 0, and a few ms of video left from the old one
+  // stay at the end of the video SourceBuffer ([66.017, 66.034] in the Firefox soak of 2026-11-27): the offset is read
+  // at the range that holds the playhead, not at the last range
+  test("a few ms of video left past the playhead's range: the offset of the range that holds the playhead", () => {
+    const { page, video, buffers } = playing(TS, 9, 9.25);
+    buffers[0].buffered = ranges([0, 9.25], [66.017, 66.034]);
+    expect(video.currentTime).toBeGreaterThan(5);
+    page.diagnostics.purpleRestart();
+    page.clock.advance(2000);
+    expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
+  });
+
+  // F-37 (T-841): the worker's restart after blank segments is a restart line with the blank segments fetched
+  test("the worker's blankRestart: restart why=afterBlank", () => {
+    const { page } = playing(TS, 9, 9.25);
+    page.diagnostics.workerEvent({}, event("blankRestart", { count: 8 }));
+    page.clock.advance(2000);
+    expect(page.entries("restart").map((e) => [e.level, e.data])).toEqual([["info", { why: "afterBlank", count: 8 }]]);
+    expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
+  });
+
+  // F-36 (T-841): the page's own restart of a player that stood with media ahead is a restart line, measured like the
+  // worker's
+  test("a stuck player restarted by the page: restart why=stuck with the seconds it stood, and one avsync after it", () => {
+    const { page } = playing(TS, 9, 9.25);
+    page.diagnostics.stuckRestarted(8.4, 12);
+    page.clock.advance(2000);
+    expect(page.entries("restart").map((e) => [e.level, e.data])).toEqual([["warn", { why: "stuck", count: 8 }]]);
+    expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
+  });
+
   test("every 5 min while it is over 0.5 s; not once it is back under", () => {
     const { page, video, buffers } = playing();
     page.diagnostics.purpleRestart();

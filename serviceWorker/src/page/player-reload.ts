@@ -85,3 +85,22 @@ export function reloadTwitchPlayer(doc: PageDocument = document, storage?: PageS
     return false;
   }
 }
+
+// F-36 (T-841): the Twitch player's pause and play from the page, for a player that holds media and does not play it
+// (the lookup is reloadTwitchPlayer's; Brave's scriptlet pauses and plays this object in doTwitchPlayerTask). true when
+// the player was found and both calls ran.
+export function pausePlayTwitchPlayer(doc: PageDocument = document): boolean {
+  try {
+    const root = findReactRootNode(doc);
+    if (!root) return false;
+    const holder = findReactNode(root, (node) => node.setPlayerActive && node.props && node.props.mediaPlayerInstance);
+    const instance = holder?.props?.mediaPlayerInstance;
+    const player = instance?.playerInstance ?? instance;
+    if (typeof player?.pause !== "function" || typeof player?.play !== "function") return false;
+    player.pause();
+    player.play()?.catch?.(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -9,8 +9,9 @@ import { FakeTwitch } from "./fake-twitch";
 // settings set them: prewarmAtLoad off (on by default since T-812: every usher request asks backup tokens, and most
 // tests count the token requests of one break), alignBackupSequence off (on by default since T-817: the fixtures'
 // backups number the stream from other bases) and pausePlayOnBreaks on (off by default since T-809: the break tests
-// check E6's pause and play). Tests of the defaults pass productDefaults: true.
-export const TEST_SETTINGS = { prewarmAtLoad: false, alignBackupSequence: false, pausePlayOnBreaks: true };
+// check E6's pause and play) and androidBackups off (on by default since T-838's F-35: the tests count the token
+// requests of the web types). Tests of the defaults pass productDefaults: true.
+export const TEST_SETTINGS = { prewarmAtLoad: false, alignBackupSequence: false, pausePlayOnBreaks: true, androidBackups: false };
 
 export function createWorkerScope(twitch = new FakeTwitch(), { productDefaults = false } = {}) {
   const target = new EventTarget();

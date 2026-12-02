@@ -3,6 +3,7 @@ import { StreamType } from "./interface/stream.enum";
 import { Server } from "./interface/stream.types";
 import { parseVariants } from "./master";
 import type { WorkerContext } from "../../scope";
+import { tokenParams } from "./backup-type";
 
 export class Stream {
   serverList: Server[] = []; //the list of servers links m3u8
@@ -43,11 +44,22 @@ export class Stream {
     return request;
   }
 
+  // F-34 (T-838): the token requests in flight for these types, waited for `ms` at most (each one ends on its own: a
+  // failure is told by requestStreamAccess)
+  async waitForPending(types: string[], ms: number): Promise<void> {
+    const pending = types.map((type) => this.pendingAccess.get(type)).filter((request): request is Promise<void> => !!request);
+    if (!pending.length || ms <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.allSettled(pending), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+    clearTimeout(timer);
+  }
+
   // F-31: a type whose token request gives no token is "noToken", one whose usher request gives no master "noMaster"
   private async requestStreamAccess(playerType: StreamType | string, integrityToken: string, platform: string): Promise<void> {
     let streamDataAccess: { token: string; signature: string };
     try {
-      streamDataAccess = await this.twitchService.playbackAccessToken(this.channelName, playerType, integrityToken, platform);
+      // F-35: the token of <playerType>@<platform> is asked for the playerType; the server keeps the full name
+      streamDataAccess = await this.twitchService.playbackAccessToken(this.channelName, tokenParams(playerType).playerType, integrityToken, platform, playerType);
     } catch (e) {
       this.scope.logger(e);
       this.tried(playerType, "noToken");

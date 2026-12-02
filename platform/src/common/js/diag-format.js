@@ -30,7 +30,12 @@
     restartOnRepeat: true,
     skipBackupBehind: true,
     parallelBackupFetch: true,
+    awaitPendingTokens: true,
+    restartAfterBlank: true,
+    androidBackups: true,
     widenBufferRemovals: true,
+    jumpBufferGaps: true,
+    restartStuckPlayer: false,
     adBadge: true,
     diagnostics: true,
   });
@@ -59,6 +64,7 @@
     quality: ["name"],
     token: ["hideAds", "showAds", "serverAds", "adblock"],
     conflict: ["what", "when"],
+    gapJump: ["track", "seconds"],
   };
   const MAX_KEYS = 12;
   const MAX_STRING = 120;

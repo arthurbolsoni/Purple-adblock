@@ -8,6 +8,7 @@ import { AdBreak } from "./ad-break";
 import { breakDetails } from "./break-info";
 import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, sequenceShift, shiftSequence, type SequenceReference } from "./sequence";
 import { parseVariants } from "../stream/master";
+import { tokenParams } from "../stream/backup-type";
 import { eventsOn, type BackupOutcome, type PurpleEvent, type WorkerContext } from "../../scope";
 
 // F-09 (docs/feat.md). T-819: the types that give 720p first; picture-by-picture (360p only) after them, so a break
@@ -21,6 +22,16 @@ export const DEFAULT_BACKUP_PLAYER_TYPES: string[] = [
   StreamType.PICTURE,
 ];
 
+// F-35 (T-838): backup types asked with platform android (<playerType>@android, stream/backup-type.ts). Logged in, no
+// type asked with android had ad segments at any break measured, while the web ones had at every preroll (but
+// picture-by-picture); logged out site@android had what site had, and picture-by-picture@android had none
+// (docs/findings/2026-11-27-logged-in-backups.md). site@android lists the source quality and goes first: a logged-in
+// break whose web types came clean a few seconds each went from type to type, with 4.7 s of still picture and a
+// restart. picture-by-picture@android (360p) goes after the list
+const ANDROID_SITE = `${StreamType.SITE}@android`;
+const ANDROID_PICTURE = `${StreamType.PICTURE}@android`;
+export const ANDROID_BACKUP_TYPES: string[] = [ANDROID_SITE, ANDROID_PICTURE];
+
 // F-10: how long a type whose backup had ads (or announced its own break) is left out of the chain
 export const CONTAMINATED_MS = 5000;
 // F-14: how long after the last poll that listed it an ad URI is still answered with the blank segment (as Brave's script)
@@ -30,6 +41,8 @@ export const BLANK_TTL_MS = 120_000;
 export const PAUSE_PLAY_DELAY_MS = 0;
 // F-19: at most one prewarm per this many ms (the page asks for a picture-by-picture master every 8 to 14 min, B-037)
 export const PREWARM_MS = 60_000;
+// F-34 (T-838): how long a poll with ad segments waits for the backup token requests already in flight (F-19, F-22)
+export const PENDING_TOKENS_MS = 2000;
 
 export class Player {
   integrityToken = ""; //the integrity token
@@ -44,6 +57,8 @@ export class Player {
   private pinnedType: string | null = null; // F-10: type of the last clean backup delivered
   private contaminatedUntil = new Map<string, number>(); // F-10: type -> time (ms) until which it is skipped
   private blankUris = new Map<string, number>(); // F-14: ad URI -> time (ms) of the last poll that listed it
+  private givingBlank = false; // F-37: the last playlist given lists ad segments answered blank
+  private blankFetched = 0; // F-37: blank segments the player fetched since the last playlist without them
   private passedUris = new Map<string, number>(); // F-31: ad URI the player got as an ad -> time (ms) of the last poll that listed it
   private lastPrewarm = -Infinity; // F-19: time (ms) of the last prewarm
   private pageSequence: SequenceReference | null = null; // F-23: newest live segment of the last page playlist without ads
@@ -88,7 +103,7 @@ export class Player {
     const types = this.backupPlayerTypes().filter((type) => !stream.getStreamByStreamType(type).length);
     if (!types.length) return;
     this.lastPrewarm = now;
-    for (const type of types) stream.createStreamAccess(type, this.integrityToken, type === StreamType.AUTOPLAY ? "android" : "web");
+    for (const type of types) stream.createStreamAccess(type, this.integrityToken, tokenParams(type).platform);
     this.emit({ type: "backupsPrewarmed", count: types.length });
   };
 
@@ -178,7 +193,8 @@ export class Player {
     const turn = (async () => {
       await this.waitFor(before);
       const given = await this.playlistFor(text, url);
-      this.followSequence(given);
+      const restarted = this.followSequence(given);
+      this.afterBlank(given, restarted);
       if (given.adsLeft) this.notePassedAds(given.adsLeft.text, url, given.adsLeft.indexes);
       this.noteClean(given);
       return given.text;
@@ -208,18 +224,43 @@ export class Player {
   // T-833: the player asks for the number after the last one it had, also when a playlist ends below it (a backup's
   // playlist from a node behind, B-048): the newest number given is kept until a restart, and a playlist adds to the
   // live segments the player has only with the numbers past it
-  private followSequence(given: Given) {
+  private followSequence(given: Given): boolean {
     const newest = newestNumber(given.text);
-    if (newest == null) return;
+    if (newest == null) return false;
     const previous = this.delivered;
     const restart = previous ? this.restartFor(previous, given, newest) : null;
     const after = !previous || restart ? null : previous.newest;
     const own = given.newestLive ? given.newestLive(after) : after == null || newest > after ? liveNumberAt(given.text, newest) : null;
     const carried = !previous || restart || previous.newestLive == null ? own : own == null ? previous.newestLive : Math.max(previous.newestLive, own);
     this.delivered = { source: given.source, newest: after == null ? newest : Math.max(after, newest), newestLive: carried };
-    if (!restart) return;
+    if (!restart) return false;
     this.scope.logger(restart.log, ...restart.numbers);
     this.emit({ type: restart.event, count: restart.count });
+    this.pauseAndPlay();
+    return true;
+  }
+
+  // F-37 (T-841, #114): the blank segment holds no media, and after a break whose ad segments the player fetched blank
+  // its audio went on where it was while its video went on 40 s further (the hole of the break): the two tracks had no
+  // moment in common and the playhead stood for minutes with 32 s buffered (Firefox 161, a TS channel, 2026-11-27;
+  // Brave's scriptlet reloads the player after it gave blank segments). With restartAfterBlank (default on), the first
+  // playlist without blank segments after the player fetched some restarts it, E6's pause and play, unless F-24 or
+  // F-28 just did. A blank segment asked after that playlist (a request on its way) is not counted
+  blankAnswered = () => {
+    if (this.givingBlank) this.blankFetched++;
+  };
+
+  private afterBlank(given: Given, restarted: boolean) {
+    if (given.blank) {
+      this.givingBlank = true;
+      return;
+    }
+    this.givingBlank = false;
+    const fetched = this.blankFetched;
+    this.blankFetched = 0;
+    if (!fetched || restarted || this.setting?.restartAfterBlank === false) return;
+    this.scope.logger("restart after blank segments:", fetched);
+    this.emit({ type: "blankRestart", count: fetched });
     this.pauseAndPlay();
   }
 
@@ -253,7 +294,7 @@ export class Player {
       const announced = blankAds(text, [], url);
       if (!announced.uris.length) return fromPage(text);
       this.listBlank(announced.uris, announced.uris.length);
-      return fromPage(this.adMarkers(announced.text));
+      return { ...fromPage(this.adMarkers(announced.text)), blank: true };
     }
     // is ads and is the principal stream
     if (!this.isAds(text, true)) {
@@ -280,6 +321,13 @@ export class Player {
     let behind: { type: string; variant?: StreamUrl; text: string; source: string } | null = null;
     const target = this.variantTarget(url);
     const types = this.backupPlayerTypes().filter((type) => (this.contaminatedUntil.get(type) ?? 0) <= Date.now());
+    // F-34 (T-838): with awaitPendingTokens (default on), the token requests already in flight for types with no
+    // master (F-22's at the load, F-19's before a midroll) are waited for, PENDING_TOKENS_MS at most: at a preroll the
+    // first poll with ads came 0.76 s after the load and every type had no master yet, so its ads went out blank
+    if (this.setting?.awaitPendingTokens !== false) {
+      const stream = this.currentStream();
+      if (stream) await stream.waitForPending(types.filter((type) => !stream.getStreamByStreamType(type).length), PENDING_TOKENS_MS);
+    }
     const rounds = this.setting?.parallelBackupFetch === false ? types.map((type) => [type]) : [types.slice(0, 1), types.slice(1)];
     for (const round of rounds) {
       const backups = await Promise.all(round.map((type) => this.fetchm3u8ByStreamType(type, target)));
@@ -322,7 +370,7 @@ export class Player {
     if (!merged.remaining.length || this.setting?.stripFallback === false) return { ...fromPage(merged.text, content), adsLeft };
     const blanked = blankAds(merged.text, merged.remaining, url);
     this.listBlank(blanked.uris, blanked.segments);
-    return { ...fromPage(this.adMarkers(blanked.text), content), adsLeft };
+    return { ...fromPage(this.adMarkers(blanked.text), content), adsLeft, blank: true };
   }
 
   // F-20 (T-811): with stripAdMarkers (default on), a playlist Purple delivers with blanked ad segments or an announced
@@ -332,7 +380,7 @@ export class Player {
   // F-09, F-10: what one type's answer leaves for the next polls: a new token when it gave no clean backup, the type
   // left out for CONTAMINATED_MS when its backups had ads; its playlists for the merge (E5)
   private noteBackup(type: string, backup: { data: string | null; dump: string[]; contaminated: boolean }, dump: string[]) {
-    if (!backup.data) this.currentStream().createStreamAccess(type, this.integrityToken, type === StreamType.AUTOPLAY ? "android" : "web");
+    if (!backup.data) this.currentStream().createStreamAccess(type, this.integrityToken, tokenParams(type).platform);
     if (backup.dump) dump.push(...backup.dump);
     if (backup.contaminated && !backup.data) this.contaminatedUntil.set(type, Date.now() + CONTAMINATED_MS);
   }
@@ -375,9 +423,16 @@ export class Player {
 
 
   // F-09: the setting's list (default: DEFAULT_BACKUP_PLAYER_TYPES); autoplay only with lowQualityFallback (default on), last.
+  // F-35: the android types between them.
   // F-10: with pinBackupPlayerType (default on), the type of the last clean backup goes first.
   backupPlayerTypes(): string[] {
     const types = (this.setting?.backupPlayerTypes ?? DEFAULT_BACKUP_PLAYER_TYPES).filter((type) => type !== StreamType.AUTOPLAY);
+    // F-35: with androidBackups (default on), site@android before the list and picture-by-picture@android after it; a
+    // list that names one of them keeps it where it is
+    if (this.setting?.androidBackups !== false) {
+      if (!types.includes(ANDROID_SITE)) types.unshift(ANDROID_SITE);
+      if (!types.includes(ANDROID_PICTURE)) types.push(ANDROID_PICTURE);
+    }
     const pinned = this.setting?.pinBackupPlayerType !== false && this.pinnedType && types.includes(this.pinnedType) ? this.pinnedType : null;
     const ordered = pinned ? [pinned, ...types.filter((type) => type !== pinned)] : types;
     return this.setting?.lowQualityFallback === false ? ordered : [...ordered, StreamType.AUTOPLAY];
@@ -603,7 +658,8 @@ export class Player {
 type BreakInfo = { kind: "stitched" | "csai"; roll?: string; declared?: number; quality?: string };
 // F-31: `adsLeft`: the playlist can still list ad segments (one merged from the page's own with ads: the indexes the
 // merge left, in its text; the page's own before the usher: detected); they are counted as passed when not answered blank
-type Given = { text: string; source: string; newestLive?: (after: number | null) => number | null; adsLeft?: { text: string; indexes?: number[] } };
+// `blank` (F-37): the playlist lists ad segments answered with the blank segment
+type Given = { text: string; source: string; newestLive?: (after: number | null) => number | null; adsLeft?: { text: string; indexes?: number[] }; blank?: boolean };
 const fromPage = (text: string, newestLive?: (after: number | null) => number | null): Given => ({ text, source: MAIN_SOURCE, newestLive });
 // T-831: how long a poll waits for the one before it, when that one has not given its playlist yet (a backup that never
 // answers must not hold the polls after it); past the 2 segments a backup takes to answer

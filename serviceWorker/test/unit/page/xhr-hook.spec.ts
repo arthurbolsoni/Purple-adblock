@@ -69,6 +69,27 @@ describe("XHR hook", () => {
     expect(blocked).toEqual([]);
   });
 
+  // T-838: each open that reaches the hook is counted (the conflict check of the diagnostic log); a counter that throws
+  // does not stop the request
+  test("onOpen once per open; one that throws does not stop the request", () => {
+    class Xhr extends FakeXhr {}
+    FakeXhr.sent = [];
+    let opens = 0;
+    installXhrHook(Xhr as any, () => true, () => {}, () => opens++);
+    const xhr: any = new Xhr();
+    xhr.open("GET", "https://gql.twitch.tv/gql");
+    new (Xhr as any)().open("GET", "https://www.twitch.tv/x");
+    expect(opens).toBe(2);
+    class Throwing extends FakeXhr {}
+    installXhrHook(Throwing as any, () => true, () => {}, () => {
+      throw new Error("boom");
+    });
+    const other: any = new Throwing();
+    other.open("GET", "https://gql.twitch.tv/gql");
+    other.send();
+    expect(FakeXhr.sent).toEqual(["https://gql.twitch.tv/gql"]);
+  });
+
   test("other URLs are sent untouched", () => {
     const { Xhr } = setup(true);
     const xhr: any = new Xhr();
