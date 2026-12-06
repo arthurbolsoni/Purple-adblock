@@ -99,6 +99,10 @@ Loads where the type's playlist listed ad segments in any read:
 | logged out, 8 loads with a page preroll | 8 for every type | 8 for every type but `picture-by-picture` and `autoplay` (0) | 8 for every type but `picture-by-picture` (0) |
 | logged out, 22 loads without | 2 to 8 | 2 to 8, `picture-by-picture` and `autoplay` 0 | 2 to 8, `picture-by-picture` 0 |
 
+2026-12-06: logged in, the `android` and `ios` rows no longer hold; every type with them listed ad segments at the
+page's prerolls and midrolls but `picture-by-picture`
+([2026-12-06-android-backups-with-ads.md](2026-12-06-android-backups-with-ads.md), B-064).
+
 `site` asked with `android` lists the variants `site` lists with `web` (up to 1920x1080, 2560x1440 on one channel);
 `picture-by-picture` and `autoplay` list 640x360 with any platform.
 

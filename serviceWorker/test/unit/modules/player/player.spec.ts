@@ -367,8 +367,9 @@ describe("Player.onFetch", () => {
     };
 
     const out = await player.onFetch(ADS);
-    // T-405: F-09 order, autoplay last (lowQualityFallback is on by default); F-35: the android types before it
-    expect(requested).toEqual(["site@android", StreamType.SITE, StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
+    // T-405: F-09 order, autoplay last (lowQualityFallback is on by default); F-35 (T-846): site@android before
+    // picture-by-picture, picture-by-picture@android after it
+    expect(requested).toEqual([StreamType.SITE, StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, "site@android", StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
     expect(out).toContain("https://seg.example/ad-100.ts");
     expect(player.freeStream).toBe(false);
   });
@@ -425,18 +426,18 @@ describe("default backup order", () => {
 
   // F-35 (T-838): logged in, at page prerolls, every type asked with platform android had no ads while every web type
   // but picture-by-picture had; logged out picture-by-picture@android had none (2026-11-27)
-  // site@android first: it lists the source quality, logged in it had no ad segments at any break measured, and logged
-  // out it has what site has; a logged-in break whose web types came clean for a few seconds each went from type to type
-  // (4.7 s of still picture and a restart, soak of 2026-11-27). picture-by-picture@android (360p) after the list
-  test("androidBackups (default on): site@android first, picture-by-picture@android after the list, autoplay last; off: none", () => {
+  // T-846: on 2026-12-06 site@android had ads at every logged-in break measured (16) and picture-by-picture with any
+  // platform at none (B-064). site@android lists the source quality: after the types that give 720p, before
+  // picture-by-picture (360p, T-819). picture-by-picture@android after the list
+  test("androidBackups (default on): site@android before picture-by-picture, picture-by-picture@android after the list, autoplay last; off: none", () => {
     expect(ANDROID_BACKUP_TYPES).toEqual(["site@android", "picture-by-picture@android"]);
     expect(new Player(makeContext()).backupPlayerTypes()).toEqual([
-      "site@android",
       StreamType.SITE,
       StreamType.POPOUT,
       StreamType.FRONTPAGE,
       StreamType.MOBILE_WEB,
       StreamType.EMBED,
+      "site@android",
       StreamType.PICTURE,
       "picture-by-picture@android",
       StreamType.AUTOPLAY,
@@ -446,13 +447,16 @@ describe("default backup order", () => {
     expect(off.backupPlayerTypes()).toEqual([...DEFAULT_BACKUP_PLAYER_TYPES, StreamType.AUTOPLAY]);
   });
 
-  test("a list of the setting: site@android before it, picture-by-picture@android after; a list that names one of them keeps its place, once", () => {
+  test("a list of the setting: site@android before its picture-by-picture, else after it, picture-by-picture@android after it; a list that names one of them keeps its place, once", () => {
     const short = new Player(makeContext());
     short.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.SITE, StreamType.FRONTPAGE], lowQualityFallback: false });
-    expect(short.backupPlayerTypes()).toEqual(["site@android", StreamType.SITE, StreamType.FRONTPAGE, "picture-by-picture@android"]);
+    expect(short.backupPlayerTypes()).toEqual([StreamType.SITE, StreamType.FRONTPAGE, "site@android", "picture-by-picture@android"]);
+    const picture = new Player(makeContext());
+    picture.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.PICTURE, StreamType.SITE], lowQualityFallback: false });
+    expect(picture.backupPlayerTypes()).toEqual(["site@android", StreamType.PICTURE, StreamType.SITE, "picture-by-picture@android"]);
     const named = new Player(makeContext());
-    named.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.SITE, "site@android", "picture-by-picture@android", StreamType.PICTURE], lowQualityFallback: false });
-    expect(named.backupPlayerTypes()).toEqual([StreamType.SITE, "site@android", "picture-by-picture@android", StreamType.PICTURE]);
+    named.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: ["site@android", StreamType.SITE, "picture-by-picture@android", StreamType.PICTURE], lowQualityFallback: false });
+    expect(named.backupPlayerTypes()).toEqual(["site@android", StreamType.SITE, "picture-by-picture@android", StreamType.PICTURE]);
   });
 
   // F-10: the type of the last clean backup given goes first, an android one too

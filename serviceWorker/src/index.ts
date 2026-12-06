@@ -147,10 +147,22 @@ const csaiBlocked: Record<string, number> = {};
       checked[what] = calls[what];
       return yes;
     };
+    // T-844: at a page's first load no XHR call may have reached the hook yet (the GQL calls before it go by fetch), so
+    // a replaced open with no call since is asked once, on an XHR that is never sent (no network), whether it calls
+    // through to Purple's hook
+    const xhrCallsThrough = () => {
+      try {
+        XMLHttpRequest.prototype.open.call(new XMLHttpRequest(), "GET", "data:,");
+      } catch {
+        // a wrapper that throws before calling through is not kept
+      }
+      return reached("xhr");
+    };
     diagnostics.setHooked(() => {
       const fetchReached = reached("fetch");
       const xhrReached = reached("xhr");
-      return { worker: window.Worker === WorkerInjector, fetch: window.fetch === fetchHook || fetchReached, xhr: XMLHttpRequest.prototype.open === xhrOpen || xhrReached };
+      const xhrKept = XMLHttpRequest.prototype.open === xhrOpen || xhrReached || xhrCallsThrough();
+      return { worker: window.Worker === WorkerInjector, fetch: window.fetch === fetchHook || fetchReached, xhr: xhrKept };
     });
   }
 

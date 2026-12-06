@@ -29,9 +29,11 @@
 # type is then <playerType>@<platform>, and the token's own `platform` is kept with its flags.
 #
 # Run: PURPLE_FIREFOX=~/firefox/161.0/firefox/firefox python -u docs/findings/probes/logged_in_backups_probe.py \
-#        backups|conflict|usher|midroll [--profile login|temp] [--minutes N] [--out DIR] /channel ...
+#        backups|conflict|usher|midroll [--profile login|login-copy|temp] [--minutes N] [--out DIR] /channel ...
+# --profile login-copy (T-843, 2026-12-06): a temporary copy of the logged-in profile without its saved session,
+# deleted at the end, so several runs go at once (Firefox opens a profile in one process only).
 # Output: JSONL under DIR (default ~/purple-recordings/<date>-t838/), one summary line per load on stdout.
-import argparse, asyncio, datetime, json, os, sys, time
+import argparse, asyncio, datetime, json, os, shutil, sys, tempfile, time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', '..', 'e2e'))
 import lib
@@ -186,7 +188,7 @@ def summary(setup, rounds):
 
 
 async def backups(args, out):
-    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE], profile=firefox.LOGIN_PROFILE if args.profile == 'login' else None)
+    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE], profile=args.profile_dir)
     try:
         channels = list(args.channels)
         if args.directory:
@@ -231,7 +233,7 @@ async def backups(args, out):
 
 async def conflict(args, out):
     lib.RECORDER = ''
-    browser = await firefox.Firefox.launch(preloads=[DIAG], profile=firefox.LOGIN_PROFILE if args.profile == 'login' else None)
+    browser = await firefox.Firefox.launch(preloads=[DIAG], profile=args.profile_dir)
     try:
         for channel in args.channels:
             await browser.navigate('https://www.twitch.tv/' + channel.strip('/'))
@@ -336,7 +338,7 @@ USHER_SETUP = """(async () => {
 
 async def usher(args, out):
     lib.RECORDER = ''
-    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE, USHER_CAPTURE], profile=firefox.LOGIN_PROFILE if args.profile == 'login' else None)
+    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE, USHER_CAPTURE], profile=args.profile_dir)
     try:
         channels = list(args.channels)
         if args.directory:
@@ -411,17 +413,20 @@ MIDROLL_SETUP = """(async (set) => {
       const pick = variants.find((v) => v.name.endsWith("x480")) || variants[0];
       // a type asked with another platform than its own is <playerType>@<platform>
       const label = platform === (playerType === "autoplay" ? "android" : "web") ? playerType : playerType + "@" + platform;
-      return pick ? { set, playerType: label, uri: pick.uri, since: Date.now() } : null;
+      // T-843: whether the token names the viewer (asked logged in)
+      let namesUser = null;
+      try { const t = JSON.parse(access.value); namesUser = t.user_id != null && t.user_id !== ""; } catch (e) {}
+      return pick ? { set, playerType: label, uri: pick.uri, since: Date.now(), namesUser } : null;
     } catch (e) { return null; }
   };
   const got = (await Promise.all(TYPES.map(one))).filter(Boolean);
   window.__probeBackups = (window.__probeBackups || []).filter((b) => b.set !== set).concat(got);
-  return got.length;
+  return { tokens: got.length, authorization: !!headers.authorization, namesUser: got.filter((b) => b.namesUser).length };
 })(SET)"""
 
 
 async def midroll(args, out):
-    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE], profile=firefox.LOGIN_PROFILE if args.profile == 'login' else None)
+    browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE], profile=args.profile_dir)
     path = os.path.join(out, f'midroll-{args.profile}-{args.channels[0].strip("/")}{args.tag}.jsonl')
     try:
         name = args.channels[0].strip('/')
@@ -464,7 +469,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('part', choices=['backups', 'conflict', 'usher', 'midroll'])
     parser.add_argument('channels', nargs='*')
-    parser.add_argument('--profile', choices=['login', 'temp'], default='login')
+    parser.add_argument('--profile', choices=['login', 'login-copy', 'temp'], default='login')
     parser.add_argument('--combos', action='store_true', help='backups: every type with platform web, android and ios, the page\'s headers only')
     parser.add_argument('--tag', default='', help='midroll: suffix of the output file')
     parser.add_argument('--minutes', type=float, default=40, help='midroll: how long to watch the channel')
@@ -472,7 +477,19 @@ def main():
     parser.add_argument('--out', default=os.path.expanduser(f'~/purple-recordings/{datetime.date.today()}-t838'))
     args = parser.parse_args()
     os.makedirs(args.out, exist_ok=True)
-    asyncio.run({'backups': backups, 'conflict': conflict, 'usher': usher, 'midroll': midroll}[args.part](args, args.out))
+    args.profile_dir = firefox.LOGIN_PROFILE if args.profile == 'login' else None
+    if args.profile == 'login-copy':
+        # without the saved session (its restored tab discards the context the driver holds); with the cookies alone
+        # twitch.tv's own client dropped the login within 3 minutes, the token still valid
+        args.profile_dir = tempfile.mkdtemp(prefix='purple-login-copy-')
+        shutil.copytree(firefox.LOGIN_PROFILE, args.profile_dir, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('lock', '.parentlock', 'parent.lock', 'cache2', 'startupCache',
+                                                      'sessionstore.jsonlz4', 'sessionstore-backups', 'sessionCheckpoints.json'))
+    try:
+        asyncio.run({'backups': backups, 'conflict': conflict, 'usher': usher, 'midroll': midroll}[args.part](args, args.out))
+    finally:
+        if args.profile == 'login-copy':
+            shutil.rmtree(args.profile_dir, ignore_errors=True)
 
 
 main()

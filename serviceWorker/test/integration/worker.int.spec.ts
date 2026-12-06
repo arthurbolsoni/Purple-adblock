@@ -343,9 +343,10 @@ describe("worker pipeline", () => {
       worker.twitch.master("channel", masterFor(""));
       prewarm(worker, true);
       await worker.text(USHER);
-      // F-35: with the defaults the two android types get their tokens too
+      // F-35: with the defaults the two android types get their tokens too, site@android after the list's types that
+      // give 720p (T-846)
       await settle(() => worker.twitch.callsOf("gql").length === 4);
-      expect(worker.twitch.callsOf("gql").map((c) => `${c.playerType}/${JSON.parse(c.body!).variables.platform}`)).toEqual(["site/android", "site/web", "frontpage/web", "picture-by-picture/android"]);
+      expect(worker.twitch.callsOf("gql").map((c) => `${c.playerType}/${JSON.parse(c.body!).variables.platform}`)).toEqual(["site/web", "frontpage/web", "site/android", "picture-by-picture/android"]);
     });
 
     test("prewarmAtLoad off: the usher request brings no token", async () => {

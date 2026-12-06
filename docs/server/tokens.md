@@ -10,7 +10,7 @@
 | `variables` | `isLive`, `login`, `isVod`, `vodID`, `playerType` | same plus `platform` (`web`, or `android` for `autoplay`) |
 | Full query fallback | `PlaybackAccessToken_Template` (present, unused) | not used |
 
-Observed on 2026-11-27 ([finding](../findings/2026-11-27-logged-in-backups.md#type-and-platform)): `platform` also takes `android` and `ios` with each of the 7 F-09 player types; the token's `platform` names the one asked, and the stream's ad segments differ with it (B-063).
+Observed on 2026-11-27 ([finding](../findings/2026-11-27-logged-in-backups.md#type-and-platform)): `platform` also takes `android` and `ios` with each of the 7 F-09 player types; the token's `platform` names the one asked, and the stream's ad segments differ with it (B-063). On 2026-12-06 they no longer differed for a logged-in viewer: only the playerType did, `picture-by-picture` with no ad segments ([finding](../findings/2026-12-06-android-backups-with-ads.md), B-064).
 
 Observed on 2026-10-07 ([finding](../findings/2026-10-07-l3-server-observations.md#token-requests-per-player-type)): both hashes and the full query return a token for every F-09 player type; only the current hash and the full query honor `platform` (B-030). Purple sends the current hash with `platform` since T-403, and the full query (with `$platform`) when the persisted query fails or returns no token.
 

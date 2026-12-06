@@ -656,6 +656,90 @@ describe("diagnostic log", () => {
     worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
   });
 
+  // T-844: in the logs of #113 with 2.8.1 the page's first load came after its GQL fetch calls and before any XHR call,
+  // so twitch.tv's wrapper of XHR open still read as a conflict; fetch did not
+  const afterConflicts = (channel: string) =>
+    posted
+      .flatMap((m) => m.entries)
+      .filter((e: any) => e.channel === channel && e.type === "conflict" && e.data.when === "after")
+      .map((e: any) => e.data.what);
+
+  test("a wrapper of XHR open that calls through, with no XHR call before the load: no conflict after", async () => {
+    const hookedOpen = XMLHttpRequest.prototype.open;
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_e", at: 1 } });
+    XMLHttpRequest.prototype.open = function (this: any, ...args: any[]) {
+      return (hookedOpen as any).apply(this, args);
+    } as any;
+    try {
+      await window.fetch("https://gql.twitch.tv/gql", { method: "POST", body: "{}" }).catch(() => {});
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_f", at: 2 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_f", at: 3 } });
+    } finally {
+      XMLHttpRequest.prototype.open = hookedOpen;
+    }
+    await settle();
+    expect(posted.flatMap((m) => m.entries).some((e: any) => e.channel === "channel_f" && e.type === "load")).toBe(true);
+    expect(afterConflicts("channel_f")).toEqual([]);
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
+  });
+
+  test("a replacement of XHR open that does not call through, with no XHR call before the load: a conflict after", async () => {
+    const hookedOpen = XMLHttpRequest.prototype.open;
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_g", at: 1 } });
+    XMLHttpRequest.prototype.open = function () {} as any;
+    try {
+      await window.fetch("https://gql.twitch.tv/gql", { method: "POST", body: "{}" }).catch(() => {});
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_h", at: 2 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_h", at: 3 } });
+    } finally {
+      XMLHttpRequest.prototype.open = hookedOpen;
+    }
+    await settle();
+    expect(afterConflicts("channel_h")).toEqual(["xhr"]);
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
+  });
+
+  test("a replacement of XHR open that throws: a conflict after, and the load is still written", async () => {
+    const hookedOpen = XMLHttpRequest.prototype.open;
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_i", at: 1 } });
+    XMLHttpRequest.prototype.open = function () {
+      throw new Error("blocked");
+    } as any;
+    try {
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_j", at: 2 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_j", at: 3 } });
+    } finally {
+      XMLHttpRequest.prototype.open = hookedOpen;
+    }
+    await settle();
+    expect(posted.flatMap((m) => m.entries).some((e: any) => e.channel === "channel_j" && e.type === "load")).toBe(true);
+    expect(afterConflicts("channel_j")).toEqual(["xhr"]);
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 3 } });
+  });
+
+  // the check's own call counts for that check only: a wrapper that called through at one load and a replacement that
+  // does not at the next, with no XHR call between them
+  test("a wrapper that calls through, then a replacement that does not: no conflict at the first load, one at the next", async () => {
+    const hookedOpen = XMLHttpRequest.prototype.open;
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 1 } });
+    XMLHttpRequest.prototype.open = function (this: any, ...args: any[]) {
+      return (hookedOpen as any).apply(this, args);
+    } as any;
+    try {
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_k", at: 2 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_k", at: 3 } });
+      XMLHttpRequest.prototype.open = function () {} as any;
+      worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_l", at: 4 } });
+      worker.emit({ type: "purpleEvent", event: { type: "error", name: "TypeError", where: "playlist", channel: "channel_l", at: 5 } });
+    } finally {
+      XMLHttpRequest.prototype.open = hookedOpen;
+    }
+    await settle();
+    expect(afterConflicts("channel_k")).toEqual([]);
+    expect(afterConflicts("channel_l")).toEqual(["xhr"]);
+    worker.emit({ type: "purpleEvent", event: { type: "channelLoaded", channel: "channel_a", at: 6 } });
+  });
+
   test("window.__purple.events is not fed with debug off", () => {
     const before = (window as any).__purple?.events.length;
     worker.emit({ type: "purpleEvent", event: { type: "adDetected", channel: "channel_a", at: 3 } });

@@ -22,12 +22,13 @@ export const DEFAULT_BACKUP_PLAYER_TYPES: string[] = [
   StreamType.PICTURE,
 ];
 
-// F-35 (T-838): backup types asked with platform android (<playerType>@android, stream/backup-type.ts). Logged in, no
-// type asked with android had ad segments at any break measured, while the web ones had at every preroll (but
-// picture-by-picture); logged out site@android had what site had, and picture-by-picture@android had none
-// (docs/findings/2026-11-27-logged-in-backups.md). site@android lists the source quality and goes first: a logged-in
-// break whose web types came clean a few seconds each went from type to type, with 4.7 s of still picture and a
-// restart. picture-by-picture@android (360p) goes after the list
+// F-35 (T-838): backup types asked with platform android (<playerType>@android, stream/backup-type.ts). On 2026-11-27,
+// logged in, no type asked with android had ad segments at any break measured, while the web ones had at every preroll
+// (but picture-by-picture); logged out site@android had what site had, and picture-by-picture@android had none
+// (docs/findings/2026-11-27-logged-in-backups.md). T-846: on 2026-12-06 site@android had ads at every logged-in break
+// measured, and picture-by-picture with any platform at none (B-064, docs/findings/2026-12-06-android-backups-with-ads.md).
+// site@android lists the source quality: it goes after the types that give 720p, before picture-by-picture (360p,
+// T-819). picture-by-picture@android (360p) goes after the list
 const ANDROID_SITE = `${StreamType.SITE}@android`;
 const ANDROID_PICTURE = `${StreamType.PICTURE}@android`;
 export const ANDROID_BACKUP_TYPES: string[] = [ANDROID_SITE, ANDROID_PICTURE];
@@ -427,10 +428,13 @@ export class Player {
   // F-10: with pinBackupPlayerType (default on), the type of the last clean backup goes first.
   backupPlayerTypes(): string[] {
     const types = (this.setting?.backupPlayerTypes ?? DEFAULT_BACKUP_PLAYER_TYPES).filter((type) => type !== StreamType.AUTOPLAY);
-    // F-35: with androidBackups (default on), site@android before the list and picture-by-picture@android after it; a
-    // list that names one of them keeps it where it is
+    // F-35: with androidBackups (default on), site@android before the list's picture-by-picture (T-846; after the list
+    // when it has none) and picture-by-picture@android after the list; a list that names one of them keeps it where it is
     if (this.setting?.androidBackups !== false) {
-      if (!types.includes(ANDROID_SITE)) types.unshift(ANDROID_SITE);
+      if (!types.includes(ANDROID_SITE)) {
+        const picture = types.indexOf(StreamType.PICTURE);
+        types.splice(picture < 0 ? types.length : picture, 0, ANDROID_SITE);
+      }
       if (!types.includes(ANDROID_PICTURE)) types.push(ANDROID_PICTURE);
     }
     const pinned = this.setting?.pinBackupPlayerType !== false && this.pinnedType && types.includes(this.pinnedType) ? this.pinnedType : null;
