@@ -5,7 +5,7 @@ does during them (docs/server/) and what Purple delivers to the player.
                        [--channel /name] [--avoid /a,/b] [--rotate MINUTES] [--out DIR] [--visible]
                        [--setting KEY=JSON ...] [--stop-after-breaks N] [--leave-after-breaks N] [--hop SECONDS]
                        [--all-playlists] [--browser chromium|firefox] [--moz-log MODULES]
-                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE] [--fake-sour SECONDS] [--fake-backup-ads]] [--audio] [--build DIR] [--profile DIR]
+                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE] [--fake-sour SECONDS] [--fake-backup-ads [--fake-backup-clean TYPES]] [--fake-fail TYPES]] [--sound] [--audio] [--build DIR] [--profile DIR]
 
 One browser (Edge, or PURPLE_BROWSER) on a fresh temporary profile (deleted at the end). Every DRAIN seconds the recorder's arrays in the page
 (window.__e2e, and window.__purple.events with --debug) are emptied into JSONL files under
@@ -34,7 +34,7 @@ switches to a backup and back; --pauses also clicks the player's pause and play 
 window and click is a note (fake.jsonl). --fake-behind SHARE (T-833) answers that share of Purple's backup playlists
 inside the windows with the text the URL got two answers before (a backup behind, B-048; "fakeBehind" in
 workerLog.jsonl). --fake-sour SECONDS (T-839) gives each backup playlist an ad segment SECONDS after its first clean answer
-inside a window, so Purple goes from backup type to backup type ("fakeSour" in workerLog.jsonl). --fake-backup-ads (T-838) makes every backup playlist all ads inside the windows: no clean backup and no live segment to merge. --fake-merge MS (T-836) gives every backup playlist inside the windows an ad segment and moves the
+inside a window, so Purple goes from backup type to backup type ("fakeSour" in workerLog.jsonl). --fake-backup-ads (T-838) makes every backup playlist all ads inside the windows: no clean backup and no live segment to merge. --fake-backup-clean TYPES (T-854) leaves the backups of those player types clean under it ("autoplay": only autoplay is clean, F-53's case). --fake-fail TYPES (T-855) answers Purple's usher requests for those player types with 404 at any time ("embed": a type with no master, F-54's case with --fake-backup-ads). --sound (T-856) presses a key in the page after each load and unmutes the player with its own button; the output stays silent. The fake break options and --sound also run on Chromium (a CDP script before the page's own, the key through CDP Input). --fake-merge MS (T-836) gives every backup playlist inside the windows an ad segment and moves the
 page's dates by MS, so Purple gives the page's playlist merged with the backups (E5). --build installs another unpacked Firefox build (e.g. an earlier version, to compare); --profile runs
 on a kept profile, e.g. firefox.LOGIN_PROFILE (logged in to Twitch).
 
@@ -46,7 +46,6 @@ workers.
 import argparse
 import asyncio
 import datetime
-import glob
 import json
 import os
 import random
@@ -59,6 +58,7 @@ import traceback
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nodriver as uc
 
+import claims
 import firefox
 import lib
 import twitch_selectors as sel
@@ -79,12 +79,20 @@ LIVE_CLASSES = ('timestamp', 'twitch-session', 'twitch-stream-source', 'twitch-t
 # data-test-selector names an ad or picture-by-picture, with wall-clock times. Every second also the page player's own
 # buffer, latency, low-latency mode and playback rate (T-814) and the frame counters (T-819): the
 # `props.mediaPlayerInstance` of the React component with `setPlayerActive`, found by a fiber walk written here
-# (docs/findings/probes/page_player_probe.py), and the <video>'s getVideoPlaybackQuality(). Drained with the rest.
+# (docs/findings/probes/page_player_probe.py), and the <video>'s getVideoPlaybackQuality(). Every second also
+# e2e/playback-metrics.js reads the first <video>: its events (freezes with the buffered ranges and frame counts, picture
+# height, a replaced element, the picture frozen with the playhead moving, jumps, the loading state, the page hidden,
+# pauses, media errors, playback rate) go to metrics.jsonl and its per-second values (readyState, networkState, paused,
+# hidden, loading, seconds behind the seekable end and buffered ahead, element number) into each player sample, with
+# or without the page player. Drained with the rest.
+PLAYBACK_METRICS = lib._read('playback-metrics.js')
 MONITOR = """(() => {
   if (window.__soak) return true;
   const S = %s;
   const AD_UI = /(^|[-_])ads?([-_]|$)|pbyp|picture-by-picture|commercial|stitched/i;
-  const soak = (window.__soak = { transitions: [], player: [], playerEvents: [] });
+  const soak = (window.__soak = { transitions: [], player: [], playerEvents: [], metrics: [] });
+  __PLAYBACK_METRICS__
+  const metrics = createPlaybackMetrics({ push: (e) => soak.metrics.length < 5000 && soak.metrics.push(e) });
   let instance = null;
   // T-829: the page player's errors and warnings (event names of the IVS player; one that does not exist never fires)
   const PLAYER_EVENTS = ['PlayerError', 'PlayerRecoverableError', 'PlayerWarning', 'PlayerRebuffering', 'PlayerSeekCompleted'];
@@ -116,15 +124,19 @@ MONITOR = """(() => {
     return null;
   };
   const round = (x) => (typeof x === 'number' ? Math.round(x * 1000) / 1000 : null);
-  const playerSample = (t) => {
+  const playerSample = (t, snap) => {
+    const v = document.querySelector('video');
+    // T-819: frames, cumulative: the <video>'s dropped, total and corrupted ones (getVideoPlaybackQuality), and its
+    // picture size; the playback metrics' per-second values
+    const q = snap && snap.frames;
+    const sample = Object.assign({ wall: Date.now(), currentTime: t === null ? null : Math.round(t * 10) / 10,
+      videoDropped: q ? q.dropped : null, videoTotal: q ? q.total : null, videoCorrupted: q ? q.corrupted : null,
+      size: v ? v.videoWidth + 'x' + v.videoHeight : null }, metrics.brief(snap));
+    soak.player.push(sample);
     try {
-      if (!instance || typeof instance.getBufferDuration !== 'function' || instance.getHTMLVideoElement?.() !== document.querySelector('video')) instance = findPlayer();
+      if (!instance || typeof instance.getBufferDuration !== 'function' || instance.getHTMLVideoElement?.() !== v) instance = findPlayer();
       if (!instance) return;
       listen(instance);
-      // T-819: frames, cumulative: the player's dropped and decoded ones, the <video>'s dropped, total and corrupted
-      // ones (getVideoPlaybackQuality), and its picture size
-      const v = document.querySelector('video');
-      const q = v && v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
       // --quality (T-837): the player kept on one quality, the tallest one or the one named, set again when the page
       // or the player leaves it (at most every 5 s); each sample has the quality's name and codecs
       const current = typeof instance.getQuality === 'function' ? instance.getQuality() : null;
@@ -138,11 +150,10 @@ MONITOR = """(() => {
           soak.playerEvents.push({ wall: Date.now(), type: 'soakSetQuality', detail: JSON.stringify({ from: current && current.name, to: target.name, codecs: target.codecs }) });
         }
       }
-      soak.player.push({ wall: Date.now(), currentTime: t === null ? null : Math.round(t * 10) / 10, buffer: round(instance.getBufferDuration()),
-        latency: round(instance.getLiveLatency()), lowLatency: instance.isLiveLowLatency(), rate: instance.getPlaybackRate(),
-        dropped: instance.getDroppedFrames(), decoded: instance.getDecodedFrames(),
-        videoDropped: q ? q.droppedVideoFrames : null, videoTotal: q ? q.totalVideoFrames : null, videoCorrupted: q ? q.corruptedVideoFrames : null,
-        size: v ? v.videoWidth + 'x' + v.videoHeight : null, quality: current ? current.name : null, codecs: current ? current.codecs : null });
+      // the page player's buffer, latency, low-latency mode, rate and its own frame counters (T-814, T-819)
+      Object.assign(sample, { buffer: round(instance.getBufferDuration()), latency: round(instance.getLiveLatency()),
+        lowLatency: instance.isLiveLowLatency(), rate: instance.getPlaybackRate(), dropped: instance.getDroppedFrames(),
+        decoded: instance.getDecodedFrames(), quality: current ? current.name : null, codecs: current ? current.codecs : null });
     } catch (e) {
       instance = null;
     }
@@ -168,7 +179,12 @@ MONITOR = """(() => {
       adUi: adUi(),
     };
     lastTime = t;
-    playerSample(t);
+    let snap = null;
+    try {
+      snap = metrics.read(v, document);
+      metrics.tick(snap);
+    } catch (e) {}
+    playerSample(t, snap);
     for (const [key, value] of Object.entries(now)) {
       if (last[key] !== value) soak.transitions.push({ wall: Date.now(), key, value, currentTime: t === null ? null : Math.round(t * 10) / 10 });
     }
@@ -199,6 +215,7 @@ DRAIN_JS = """(() => {
     events: window.__purple && Array.isArray(window.__purple.events) ? window.__purple.events.splice(0) : [],
     transitions: window.__soak ? window.__soak.transitions.splice(0) : [],
     player: window.__soak ? window.__soak.player.splice(0) : [],
+    metrics: window.__soak ? window.__soak.metrics.splice(0) : [],
     playerEvents: window.__soak ? window.__soak.playerEvents.splice(0) : [],
     fake: window.__e2eFake ? window.__e2eFake.events.splice(0) : [],
     workers: (e2e.workers || []).map((w) => ({ at: w.at, viaInjector: w.viaInjector, purpleCode: w.purpleCode, purpleBoot: w.purpleBoot, errors: w.errors,
@@ -216,7 +233,8 @@ DRAIN_JS = """(() => {
 
 AD_TEXT_MARKERS = ('stitched', 'maf-ad', 'X-TV-TWITCH-AD', 'Amazon|', 'DCM,')
 
-# Fake breaks (T-829 test, --fake-breaks EVERY:LENGTH, Firefox): runs before any page script of every page. Sets the
+# Fake breaks (T-829 test, --fake-breaks EVERY:LENGTH; a Firefox preload, a CDP script on Chromium since T-856): runs
+# before any page script of every page. Sets the
 # schedule the page's workers get (window.__e2eFakeBreaks: the first window WARM_UP s after the page opens, then one
 # every EVERY s for LENGTH s; e2e/worker-logger.js titles the player's own playlists as ads inside them) and, with
 # --pauses, clicks the player's play/pause button inside windows, cycling through PAUSES: [seconds after the window
@@ -226,7 +244,7 @@ PAUSES = [[8, 3], [0.5, 3], ['end', 3], None]  # the middle; the change to the b
 FAKE_BREAKS_JS = """() => {
   const config = __CONFIG__;
   const start = Date.now() + config.warmUp * 1000;
-  window.__e2eFakeBreaks = { start, every: config.every, length: config.length, behind: config.behind, merge: config.merge, sour: config.sour, backupAds: config.backupAds };
+  window.__e2eFakeBreaks = { start, every: config.every, length: config.length, behind: config.behind, merge: config.merge, sour: config.sour, backupAds: config.backupAds, clean: config.clean, fail: config.fail };
   const fake = (window.__e2eFake = { events: [] });
   const push = (type, extra) => fake.events.length < 2000 && fake.events.push(Object.assign({ wall: Date.now(), type }, extra));
   const done = new Set();
@@ -299,24 +317,16 @@ class Recorder:
         print(f"[{record['wall'][11:19]}] {os.path.basename(self.directory)}: {text} {json.dumps(fields, default=str) if fields else ''}", flush=True)
 
     def claim(self, channel):
-        with open(os.path.join(self.directory, 'current.txt'), 'w', encoding='utf-8', newline='') as f:
-            f.write(channel or '')
+        claims.claim(self.directory, channel)
+
+    def renew(self):
+        """Keeps the claim fresh while the session watches (claims.CLAIM_FRESH)."""
+        claims.renew(self.directory)
 
     def close(self):
         self.claim(None)
         for f in self.files.values():
             f.close()
-
-
-def channels_in_use(recorder):
-    """Channels claimed by the other sessions under the recordings root (soak runs and L3-03 runs)."""
-    taken = set()
-    root = os.path.dirname(os.path.dirname(recorder.directory))
-    for path in glob.glob(os.path.join(root, '*', '*', 'current.txt')):
-        if os.path.normcase(os.path.dirname(path)) != os.path.normcase(recorder.directory):
-            with open(path, encoding='utf-8') as f:
-                taken.add(f.read().strip())
-    return taken
 
 
 class Watch:
@@ -370,7 +380,7 @@ async def drain(session, recorder, watch, mode, final=False, media_log=None, all
     data['mediaLog'] = media_log.take() if media_log else []
     data['console'] = session.take_console() if hasattr(session, 'take_console') else []  # Firefox: the page's console
     watch.player_urls.update(d['url'] for d in data['delivered'] if (d.get('playlist') or {}).get('type') == 'media')
-    for name in ('server', 'delivered', 'serverTexts', 'workerLog', 'csai', 'csaiAnswers', 'media', 'events', 'transitions', 'player', 'playerEvents', 'mse', 'mediaLog', 'console'):
+    for name in ('server', 'delivered', 'serverTexts', 'workerLog', 'csai', 'csaiAnswers', 'media', 'events', 'transitions', 'player', 'metrics', 'playerEvents', 'mse', 'mediaLog', 'console'):
         for entry in data[name]:
             recorder.write(name, {**base, **entry})
     for entry in data['playlists']:
@@ -395,6 +405,11 @@ async def drain(session, recorder, watch, mode, final=False, media_log=None, all
     for entry in data['workerLog']:
         if entry.get('kind') in ('error', 'rejection'):
             recorder.note('worker uncaught', kind=entry['kind'], text=str(entry.get('text'))[:300], at=stamp(entry['wall']))
+    # e2e/playback-metrics.js: a playhead still for 3 s or more, a picture frozen 3 s or more with the playhead moving
+    for entry in data['metrics']:
+        if entry.get('type') in ('freezeEnd', 'wedgeEnd') and (entry.get('seconds') or 0) >= 3:
+            recorder.note('playhead still' if entry['type'] == 'freezeEnd' else 'picture frozen, playhead moving',
+                          seconds=entry['seconds'], how=entry.get('how'), at=stamp(entry['wall']))
 
     # breaks: without Purple every media playlist is the player's; with Purple, the ones it delivered
     for entry in data['server']:
@@ -434,7 +449,9 @@ async def drain(session, recorder, watch, mode, final=False, media_log=None, all
     # failure clock: error overlay, no video, or currentTime not advancing between drains
     video = data['video'] or {}
     first = watch.last_time is None
-    progressing = not video.get('paused') and (video.get('currentTime') or 0) > (watch.last_time or 0)
+    # moved since the last drain, either way: F-28's restart starts currentTime again from 0 while the picture goes on
+    current = video.get('currentTime')
+    progressing = not video.get('paused') and current is not None and current != watch.last_time
     watch.last_time = video.get('currentTime')
     healthy = not data['playerError'] and not data['contentGate'] and bool(video) and (progressing or first)
     # a twitch-maf-ad slot does not stop the video: only a stitched break holds the failure clock (a channel stuck after
@@ -462,7 +479,7 @@ async def open_next(session, recorder, tried, slot, load, fixed=None, shuffle=Fa
         ordered = random.sample(cards, len(cards))
     else:
         ordered = cards[slot::3] + [c for i, c in enumerate(cards) if i % 3 != slot] if not fixed else cards
-    taken = channels_in_use(recorder)
+    taken = claims.channels_in_use(recorder.directory)
     # a channel given with --channel is opened even when another session watches it (same break, two modes)
     candidates = [c for c in ordered if fixed or (c not in tried and c not in taken)][:common.CANDIDATES]
     channel, outcome, gated = await common.open_channel(session, candidates)
@@ -472,9 +489,51 @@ async def open_next(session, recorder, tried, slot, load, fixed=None, shuffle=Fa
         return None
     tried.add(channel)
     recorder.claim(channel)
-    await lib.read(session.tab, MONITOR % json.dumps({**sel.as_dict(), 'quality': quality}))
+    await lib.read(session.tab, (MONITOR % json.dumps({**sel.as_dict(), 'quality': quality})).replace('__PLAYBACK_METRICS__', PLAYBACK_METRICS))
     recorder.note('watching', channel=channel, outcome=outcome, gated=gated, load=load)
     return Watch(channel, load)
+
+
+# --sound (T-856): a key pressed in the page (WebDriver BiDi on Firefox, CDP Input on Chromium: the viewer's
+# activation, so the page may play sound), then the player's own mute button clicked when it is muted; the browser's
+# output stays silent (Firefox: media.volume_scale 0; Chromium: --mute-audio), so nothing is heard
+SOUND_JS = """(() => {
+  const v = document.querySelector('video');
+  const button = document.querySelector('[data-a-target="player-mute-unmute-button"]');
+  const before = v ? v.muted : null;
+  if (v && v.muted && button) button.click();
+  return { activated: navigator.userActivation ? navigator.userActivation.hasBeenActive : null, before, after: v ? v.muted : null, button: !!button };
+})()"""
+
+
+async def sound_on(session, recorder, browser='firefox'):
+    try:
+        if browser == 'firefox':
+            await session.send('input.performActions', {'context': session.context, 'actions': [
+                {'type': 'key', 'id': 'keyboard', 'actions': [{'type': 'keyDown', 'value': 'a'}, {'type': 'keyUp', 'value': 'a'}]}]})
+            await session.send('input.releaseActions', {'context': session.context})
+        else:
+            for kind in ('keyDown', 'keyUp'):
+                await session.tab.send(uc.cdp.input_.dispatch_key_event(type_=kind, key='a', code='KeyA', text='a' if kind == 'keyDown' else None))
+        await asyncio.sleep(0.5)
+        state = await lib.read(session.tab, SOUND_JS) or {}
+        await asyncio.sleep(2)
+        state['later'] = await lib.read(session.tab, "(() => { const v = document.querySelector('video'); return v ? v.muted : null })()")
+        recorder.note('sound', **state)
+    except Exception as error:  # a page that refuses the key: the run goes on muted
+        recorder.note('sound failed', error=str(error)[:200])
+
+
+def fake_breaks_js(args):
+    every, length = (float(x) for x in args.fake_breaks.split(':'))
+    config = {'warmUp': FAKE_WARM_UP, 'every': every, 'length': length, 'pauses': PAUSES if args.pauses else [],
+              'behind': args.fake_behind, 'merge': args.fake_merge, 'sour': args.fake_sour, 'backupAds': args.fake_backup_ads,
+              'clean': types(args.fake_backup_clean), 'fail': types(args.fake_fail)}
+    return FAKE_BREAKS_JS.replace("__CONFIG__", json.dumps(config))
+
+
+def types(text):
+    return [t.strip() for t in text.split(',') if t.strip()] if text else None
 
 
 async def soak(args, recorder, end):
@@ -487,18 +546,16 @@ async def soak(args, recorder, end):
         if args.browser == 'firefox':
             forced = {**settings, **({'debug': True} if args.debug else {})}
             env = {'MOZ_LOG': args.moz_log, 'MOZ_LOG_FILE': os.path.join(recorder.directory, 'mozlog.txt')} if args.moz_log else None
-            preloads = []
-            if args.fake_breaks:
-                every, length = (float(x) for x in args.fake_breaks.split(':'))
-                config = {'warmUp': FAKE_WARM_UP, 'every': every, 'length': length, 'pauses': PAUSES if args.pauses else [],
-                          'behind': args.fake_behind, 'merge': args.fake_merge, 'sour': args.fake_sour, 'backupAds': args.fake_backup_ads}
-                preloads.append(FAKE_BREAKS_JS.replace("__CONFIG__", json.dumps(config)))
+            preloads = [fake_breaks_js(args)] if args.fake_breaks else []
             session = await firefox.Firefox.launch(None if args.mode == 'record' else (args.build or firefox.BUILD), visible=args.visible,
                                                    settings=forced or None, env=env, audio=args.audio, preloads=preloads,
                                                    profile=args.profile)
             media_log = None
         else:
             session = await lib.launch(args.mode, profile=profile, visible=args.visible, debug=args.debug)
+            if args.fake_breaks:
+                # T-856: the same schedule on Chromium, before any page script of each document
+                await session.tab.send(uc.cdp.page.add_script_to_evaluate_on_new_document(source=f'({fake_breaks_js(args)})();'))
             media_log = MediaLog()
             await media_log.attach(session.tab)
             if settings:
@@ -511,11 +568,14 @@ async def soak(args, recorder, end):
                 # --channel: the first load; with --rotate 0 every load (the channel is reopened after a failure)
                 fixed = args.channel if (load == 1 or not args.rotate) and args.channel not in offline else None
                 watch = await open_next(session, recorder, tried, args.slot, load, fixed, shuffle=bool(args.hop), quality=args.quality)
+                if watch is not None and args.sound:
+                    await sound_on(session, recorder, args.browser)
                 if watch is None:
                     tried = set(args.avoid.split(',')) if args.avoid else set()
                     await asyncio.sleep(60)
                     continue
             await asyncio.sleep(DRAIN)
+            recorder.renew()
             try:
                 data = await drain(session, recorder, watch, args.mode, media_log=media_log, all_playlists=args.all_playlists)
                 failures = 0
@@ -614,7 +674,7 @@ def main():
                     help='chromium: Edge or PURPLE_BROWSER through nodriver; firefox: e2e/firefox.py (extension or record mode)')
     ap.add_argument('--moz-log', metavar='MODULES', help='Firefox: MOZ_LOG modules, written to mozlog*.txt in the session directory')
     ap.add_argument('--fake-breaks', metavar='EVERY:LENGTH',
-                    help='Firefox: the player\'s own playlists titled as ads for LENGTH s every EVERY s (Purple switches to a backup)')
+                    help='the player\'s own playlists titled as ads for LENGTH s every EVERY s (Purple switches to a backup)')
     ap.add_argument('--pauses', action='store_true', help='with --fake-breaks: click pause and play inside the windows (PAUSES)')
     ap.add_argument('--fake-merge', type=float, default=0, metavar='MS',
                     help="with --fake-breaks: inside the windows every backup playlist has an ad segment and the page's dates move by MS, so Purple merges (T-836)")
@@ -624,6 +684,12 @@ def main():
                     help='with --fake-breaks: inside the windows each backup playlist gets an ad segment SECONDS after its first clean answer (T-839)')
     ap.add_argument('--fake-backup-ads', action='store_true',
                     help='with --fake-breaks: inside the windows every backup playlist is all ads, so no backup is clean (T-838)')
+    ap.add_argument('--fake-backup-clean', metavar='TYPES',
+                    help='with --fake-backup-ads: the backups of these player types (comma-separated, e.g. autoplay) stay as the server sent them (T-854)')
+    ap.add_argument('--fake-fail', metavar='TYPES',
+                    help="with --fake-breaks: Purple's usher requests for tokens of these player types answered 404 at any time (T-855)")
+    ap.add_argument('--sound', action='store_true',
+                    help="after each load a key pressed in the page and the player unmuted (the output still silent, T-856)")
     ap.add_argument('--audio', action='store_true', help='Firefox: sound on (the runs are muted otherwise)')
     ap.add_argument('--quality', metavar='NAME', help="keeps the page's player on one quality: 'best' (the tallest) or a name such as 1440p60 (T-837)")
     ap.add_argument('--build', help='Firefox: the unpacked extension build to install (default firefox.BUILD), e.g. another version (T-833)')
@@ -631,8 +697,10 @@ def main():
     args = ap.parse_args()
     if args.browser == 'firefox' and args.mode not in ('extension', 'record'):
         ap.error('--browser firefox runs in extension or record mode')
-    if (args.fake_breaks or args.audio) and args.browser != 'firefox':
-        ap.error('--fake-breaks and --audio run on --browser firefox')
+    if args.audio and args.browser != 'firefox':
+        ap.error('--audio runs on --browser firefox (Chromium runs with --mute-audio)')
+    if (args.fake_backup_clean or args.fake_fail) and not args.fake_breaks:
+        ap.error('--fake-backup-clean and --fake-fail go with --fake-breaks')
     sys.stdout.reconfigure(encoding='utf-8')
     recorder = Recorder(os.path.join(args.out, args.session))
     try:

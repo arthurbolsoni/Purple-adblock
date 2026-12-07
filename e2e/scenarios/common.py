@@ -1,6 +1,7 @@
 """Steps shared by the level 3 scenarios."""
 import json
 import random
+import time
 
 import lib
 import server
@@ -23,7 +24,30 @@ SETTLED = f"""(() => {{
   return null;
 }})()"""
 
+# a break at the load (a preroll) is over when no worker read a media playlist with ad segments for BREAK_QUIET s;
+# BREAK_WAIT bounds the wait: prerolls of up to 120 s and the block Twitch holds up to 38 s after them (B-066)
+BREAK_QUIET = 5
+BREAK_WAIT = 180
+LAST_AD_PLAYLIST = """(() => {
+  let last = 0, count = 0;
+  for (const e of (window.__e2e && window.__e2e.server) || [])
+    if (e.playlist && e.playlist.adSegments > 0) { count++; if (e.wall > last) last = e.wall; }
+  return { last, count, now: Date.now() };
+})()"""
+
 CARDS = f"[...document.querySelectorAll({json.dumps(sel.DIRECTORY_CARD)})].map(a => a.getAttribute('href'))"
+
+
+async def wait_break_over(session, timeout=BREAK_WAIT, quiet=BREAK_QUIET):
+    """Waits while the workers read media playlists with ad segments (a preroll at the load). Returns the seconds waited,
+    the playlists with ad segments read and whether the break was over within `timeout`."""
+    start = time.time()
+    while True:
+        seen = await lib.read(session.tab, LAST_AD_PLAYLIST) or {}
+        over = not seen.get('last') or seen['now'] - seen['last'] > quiet * 1000
+        if over or time.time() - start >= timeout:
+            return {'waited': round(time.time() - start, 1), 'adPlaylists': seen.get('count', 0), 'over': over}
+        await session.tab.sleep(1)
 
 
 async def directory_channels(session):

@@ -28,6 +28,30 @@ export type Setting = {
   restartAfterBlank?: boolean;
   // F-34: a poll with ad segments waits for the backup token requests in flight (default on)
   awaitPendingTokens?: boolean;
+  // F-38: the ad block Twitch holds after a break's stitched ads is released early (default on)
+  earlyAdRelease?: boolean;
+  // F-39: the break's state ends on Twitch's live marker after its stitched ads (default on)
+  liveMarkerBreakEnd?: boolean;
+  // F-40: a backup type whose playlist has ads keeps its token (default on)
+  holdBackupTokens?: boolean;
+  // F-41: autoplay~anon, autoplay asked without the viewer's Authorization, before autoplay when logged in (default on)
+  anonymousAutoplay?: boolean;
+  // F-42: site@ps4 first at prerolls (default on)
+  ps4PrerollBackup?: boolean;
+  // F-43: channel_home_live and dashboard after site (default on)
+  homeBackups?: boolean;
+  // F-49: the client-side ad slot's DATERANGE (twitch-maf-ad) out of the playlist given to the player (default on)
+  stripAdSlotMarkers?: boolean;
+  // F-50: the ad's URLs and verifications emptied in the playlist given to the player (default on)
+  scrubAdUrls?: boolean;
+  // F-51: read by the page (index.ts): Purple's page hooks answer toString as native functions (default on)
+  maskHooks?: boolean;
+  // F-52: a backup's playlist request aborted after 8 s (default on)
+  backupFetchTimeout?: boolean;
+  // F-53: after a break only autoplay could serve, the next break tries autoplay first (default on)
+  fastAutoplayFirst?: boolean;
+  // F-54: polls in a row with only blank segments before the player is reloaded (default 3; 0: never)
+  earlyReloadPolls?: number;
   // read in the page (F-04); the worker counts a client-side break as blocked with it (F-30)
   blockCsai?: boolean;
   // F-29: read by the page (index.ts), not by the worker
@@ -36,6 +60,18 @@ export type Setting = {
   jumpBufferGaps?: boolean;
   // F-36: read by the page (index.ts), not by the worker; default off
   restartStuckPlayer?: boolean;
+  // F-44 to F-48: read by the page (index.ts), not by the worker; default on
+  decoderNudge?: boolean;
+  postBreakWedge?: boolean;
+  driftCatchUp?: boolean;
+  vodAdBlock?: boolean;
+  hideAdOverlays?: boolean;
+  // F-55, F-56: read by the page (index.ts), not by the worker; default on
+  restoreMuteAfterReload?: boolean;
+  guardWorker?: boolean;
+  // F-57, F-58: read by the page (index.ts), not by the worker; default on
+  resumePausedPlayer?: boolean;
+  backgroundResume?: boolean;
   // F-31: the diagnostic log (default on); the worker posts its events for it, the page writes the entries
   diagnostics?: boolean;
 };

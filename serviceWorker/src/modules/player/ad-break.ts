@@ -31,8 +31,10 @@ export class AdBreak {
 
   private now = () => (this.actions.now ?? Date.now)();
 
-  // one poll of the main playlist; `ads`: it has ad segments (SSAI)
-  poll(ads: boolean): AdBreakState {
+  // one poll of the main playlist; `ads`: it has ad segments (SSAI). `released` (F-38): the break's held ad block was
+  // released early, so its end restarts nothing more than E6 does (no reload, as the reference script's
+  // EarlyReleaseSkipReload)
+  poll(ads: boolean, released = false): AdBreakState {
     const now = this.now();
     switch (this.state) {
       case AdBreakState.IDLE:
@@ -46,7 +48,7 @@ export class AdBreak {
         if (!ads) {
           this.state = AdBreakState.RECOVERING;
           this.endedAt = now;
-          this.end(now);
+          this.end(now, released);
         }
         break;
       case AdBreakState.RECOVERING:
@@ -61,8 +63,8 @@ export class AdBreak {
     return this.state;
   }
 
-  private end(now: number) {
-    if (this.actions.reloadAfterAd() && !this.reloadedThisBreak && now - this.lastReload >= RELOAD_COOLDOWN_MS) {
+  private end(now: number, released: boolean) {
+    if (!released && this.actions.reloadAfterAd() && !this.reloadedThisBreak && now - this.lastReload >= RELOAD_COOLDOWN_MS) {
       this.reloadedThisBreak = true;
       this.lastReload = now;
       this.actions.reload();

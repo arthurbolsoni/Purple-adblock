@@ -103,8 +103,11 @@ class Firefox:
             os.makedirs(profile, exist_ok=True)
         else:
             profile = tempfile.mkdtemp(prefix='purple-e2e-firefox-')
+        # PURPLE_FIREFOX_PREFS: a JSON object of prefs over PREFS, e.g. {"media.autoplay.default": 1} (sound only after
+        # the viewer's activation, T-856)
+        prefs = {**PREFS, **json.loads(os.environ.get('PURPLE_FIREFOX_PREFS') or '{}')}
         with open(os.path.join(profile, 'user.js'), 'w', encoding='utf-8') as f:
-            for key, value in PREFS.items():
+            for key, value in prefs.items():
                 if audio and key == 'media.volume_scale':
                     continue
                 f.write(f'user_pref({json.dumps(key)}, {json.dumps(value)});\n')

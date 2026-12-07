@@ -81,7 +81,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   },
   adPassed: { via: oneOf("segments", "ui"), segments: count },
   stall: { track: oneOf("video", "audio", "both", "unknown"), seconds, purple: flag, hidden: flag },
-  restart: { why: oneOf("sequenceBack", "segmentRepeat", "stuck", "afterBlank"), count },
+  restart: { why: oneOf("sequenceBack", "segmentRepeat", "stuck", "afterBlank", "decoderNudge", "wedge", "wedgeReload", "resumeReload", "resumeFocus", "resumeHidden"), count },
   decode: {
     codec: codecs,
     width: count,
@@ -433,6 +433,20 @@ export class Diagnostics {
       this.purpleAt = this.now();
       this.scheduleAv("restart");
       this.add("restart", "warn", { why: "stuck", count: Math.round(seconds) }, this.channel());
+    });
+  }
+
+  // F-44, F-45 (T-851): the page nudged a stopped decoder (count: the seconds moved), or paused and played or reloaded a
+  // player whose decoder gave no frames after a break (count: 1); F-57, F-58 (T-858): played a player left paused after
+  // a reload, back in a visible tab or in a hidden one (count: 1)
+  pageRecovery(why: "decoderNudge" | "wedge" | "wedgeReload" | "resumeReload" | "resumeFocus" | "resumeHidden", count: number) {
+    this.guard(() => {
+      if (!this.enabled) return;
+      if (why !== "decoderNudge") {
+        this.purpleAt = this.now();
+        this.scheduleAv("restart");
+      }
+      this.add("restart", "warn", { why, count: Math.round(count) }, this.channel());
     });
   }
 

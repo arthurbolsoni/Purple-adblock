@@ -5,10 +5,14 @@ import { Server, StreamUrl, type VariantTarget } from "../stream/interface/strea
 import { blankAds, mergeWithBackups, readSegments, resolveUri, stripAdDateranges } from "./m3u8";
 import { AdClass, detectAds, isCleanBackup, isStitchedMarker } from "./ad-detector";
 import { AdBreak } from "./ad-break";
-import { breakDetails } from "./break-info";
+import { breakDetails, type Roll } from "./break-info";
+import { liveMarkerOver, releaseHeldAds } from "./early-release";
+import { scrubAdMarkup } from "./ad-markup";
+import { FastAutoplay } from "./fast-autoplay";
+import { EARLY_RELOAD_POLLS, EarlyReload, podLength } from "./early-reload";
 import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, sequenceShift, shiftSequence, type SequenceReference } from "./sequence";
 import { parseVariants } from "../stream/master";
-import { tokenParams } from "../stream/backup-type";
+import { ANONYMOUS, tokenParams } from "../stream/backup-type";
 import { eventsOn, type BackupOutcome, type PurpleEvent, type WorkerContext } from "../../scope";
 
 // F-09 (docs/feat.md). T-819: the types that give 720p first; picture-by-picture (360p only) after them, so a break
@@ -33,6 +37,17 @@ const ANDROID_SITE = `${StreamType.SITE}@android`;
 const ANDROID_PICTURE = `${StreamType.PICTURE}@android`;
 export const ANDROID_BACKUP_TYPES: string[] = [ANDROID_SITE, ANDROID_PICTURE];
 
+// F-42 (T-850): `site` asked with platform ps4, tried first at prerolls only (the reference script:
+// PrerollOnlyBackupPlayerTypes, from chardido/twizen-adblock, clean at prerolls on 41 of 41 channels, with ads within
+// seconds at midrolls)
+export const PS4_SITE = `${StreamType.SITE}@ps4`;
+// F-43 (T-850): the playerTypes of the channel home page's player and the creator dashboard's (the reference script,
+// from TTV-AB), after `site`
+export const HOME_BACKUP_TYPES: string[] = ["channel_home_live", "dashboard"];
+// F-41 (T-848): `autoplay` (android) asked without the viewer's Authorization; logged in, the one token that gave live
+// segments through most breaks of the afternoon of 2026-12-06 when asked before them (8 of 11, B-065)
+export const ANONYMOUS_AUTOPLAY = `${StreamType.AUTOPLAY}${ANONYMOUS}`;
+
 // F-10: how long a type whose backup had ads (or announced its own break) is left out of the chain
 export const CONTAMINATED_MS = 5000;
 // F-14: how long after the last poll that listed it an ad URI is still answered with the blank segment (as Brave's script)
@@ -44,6 +59,14 @@ export const PAUSE_PLAY_DELAY_MS = 0;
 export const PREWARM_MS = 60_000;
 // F-34 (T-838): how long a poll with ad segments waits for the backup token requests already in flight (F-19, F-22)
 export const PENDING_TOKENS_MS = 2000;
+// F-38 (T-849): live segments after the held ad block for its release (the reference script's EarlyAdRelease: 2)
+export const RELEASE_LIVE_SEGMENTS = 2;
+// F-52 (T-853): a backup's playlist that has not come in this time is a failed request (the reference script's
+// fetchWithTimeout, 8 s, from TTV-AB)
+export const BACKUP_FETCH_TIMEOUT_MS = 8000;
+// F-39 (T-849): with earlyAdRelease off, live segments after the held ad block for the break to end on the live marker
+// (the reference script's LiveMarkerBreakEnd without EarlyAdRelease: 4)
+export const MARKER_LIVE_SEGMENTS = 4;
 
 export class Player {
   integrityToken = ""; //the integrity token
@@ -64,6 +87,11 @@ export class Player {
   private lastPrewarm = -Infinity; // F-19: time (ms) of the last prewarm
   private pageSequence: SequenceReference | null = null; // F-23: newest live segment of the last page playlist without ads
   private sequenceShifts = new Map<string, number>(); // F-23: backup variant URL (without query) -> shift, for this break
+  // F-38 (T-849): the live marker's time (ms) once the page's playlist was released in this break (0: not released), and
+  // the same per backup type
+  private releaseMark = 0;
+  // F-38: per backup server (F-40 keeps two of a type, each with its own break)
+  private backupMarks = new WeakMap<object, number>();
   // F-24, F-28: the last playlist given to the player: where it came from, the newest number given since the last
   // restart (T-833: the player waits past the last number it had, so a playlist that ends below it does not move it
   // back) and the newest live segment the player has (T-832: across playlists, the page's blanked or merged ones too)
@@ -81,6 +109,12 @@ export class Player {
     reloadAfterAd: () => this.setting?.reloadAfterAd === true,
   });
 
+  // F-53 (T-854): autoplay first at the break after one only autoplay served
+  private fastAutoplay = new FastAutoplay();
+  // F-54 (T-855): the player reloaded after polls with only blank segments; when Purple last asked a reload
+  private earlyReload = new EarlyReload();
+  private lastReloadAt = -Infinity;
+
   constructor(private readonly scope: WorkerContext) {}
 
   getQuality = () => this.scope.postMessage({ type: "getQuality" });
@@ -89,6 +123,7 @@ export class Player {
   play = () => this.scope.postMessage({ type: "play" });
   // F-15: the page reloads the player and answers with reloadResult
   reload = () => {
+    this.lastReloadAt = Date.now();
     this.emit({ type: "reloadRequested" });
     this.scope.postMessage({ type: "reload" });
   };
@@ -96,12 +131,13 @@ export class Player {
   // F-19 (T-409): with prewarmBackups (default on since T-410), the page's picture-by-picture request, 3 to 14 s before
   // each stitched midroll (B-044), brings a token and master for the backup types, at most once every PREWARM_MS.
   // T-410: only the types with no stored master (none yet, or dropped when their backup failed or announced a break)
-  prewarmBackups = () => {
+  // `roll` (F-42): "load" for F-22's, else a midroll's (F-19)
+  prewarmBackups = (roll: Roll | "load" = "midroll") => {
     const stream = this.currentStream();
     if (this.setting?.prewarmBackups === false || !stream) return;
     const now = Date.now();
     if (now - this.lastPrewarm < PREWARM_MS) return;
-    const types = this.backupPlayerTypes().filter((type) => !stream.getStreamByStreamType(type).length);
+    const types = this.backupPlayerTypes(roll).filter((type) => !stream.getStreamByStreamType(type).length);
     if (!types.length) return;
     this.lastPrewarm = now;
     for (const type of types) stream.createStreamAccess(type, this.integrityToken, tokenParams(type).platform);
@@ -111,7 +147,7 @@ export class Player {
   // F-22 (T-812): with prewarmAtLoad (default on), the page's usher request for a channel brings the same prewarm,
   // for midrolls announced in the first seconds of a load
   prewarmAtLoad = () => {
-    if (this.setting?.prewarmAtLoad !== false) this.prewarmBackups();
+    if (this.setting?.prewarmAtLoad !== false) this.prewarmBackups("load");
   };
 
   // F-15: a reload the page could not do (no player found) falls back to pause/play (E6)
@@ -198,10 +234,22 @@ export class Player {
       this.afterBlank(given, restarted);
       if (given.adsLeft) this.notePassedAds(given.adsLeft.text, url, given.adsLeft.indexes);
       this.noteClean(given);
-      return given.text;
+      return this.forPlayer(given.text);
     })();
     this.polling = turn.catch(() => {});
     return turn;
+  }
+
+  // F-49, F-50 (T-853): the client-side ad slot's DATERANGE out (stripAdSlotMarkers, default on), the ad's URLs and
+  // verifications emptied (scrubAdUrls, default on), on every playlist given to the player but a whitelisted channel's
+  private forPlayer(text: string): string {
+    // before the usher Purple has no stream for the channel and gives the playlist as Twitch sent it (T-103)
+    if (!this.currentStream() || this.isWhitelist()) return text;
+    try {
+      return scrubAdMarkup(text, { slots: this.setting?.stripAdSlotMarkers !== false, urls: this.setting?.scrubAdUrls !== false });
+    } catch {
+      return text;
+    }
   }
 
   private async waitFor(poll: Promise<unknown>) {
@@ -297,18 +345,40 @@ export class Player {
       this.listBlank(announced.uris, announced.uris.length);
       return { ...fromPage(this.adMarkers(announced.text)), blank: true };
     }
+    // F-38 (T-849): with earlyAdRelease (default on), a playlist whose stitched ads are over (Twitch marked it live
+    // again and RELEASE_LIVE_SEGMENTS live segments follow the ad block it holds, B-066) goes without the block
+    const released = this.releaseHeld(text, url);
+    if (released) {
+      this.earlyReload.fed();
+      return released;
+    }
+    const ads = this.hasAds(text);
+    // F-39 (T-849): with liveMarkerBreakEnd (default on), a poll whose stitched ads are over ends the break's state (the
+    // badge, F-15) while its playlist still goes through the backups (earlyAdRelease off: MARKER_LIVE_SEGMENTS)
+    const over = ads && this.setting?.liveMarkerBreakEnd !== false && liveMarkerOver(text, MARKER_LIVE_SEGMENTS);
+    this.adBreak.poll(ads && !over, this.releaseMark > 0);
+    this.playingAds = ads && !over;
     // is ads and is the principal stream
-    if (!this.isAds(text, true)) {
+    if (!ads) {
       this.setBlocking(false);
       this.scope.logger("Stream is free");
       this.freeStream = false;
       // F-23: the page's numbering outside breaks; inside a break the page's own numbers move (B-054)
       this.pageSequence = sequenceReference(text) ?? this.pageSequence;
       this.sequenceShifts.clear();
+      // F-38: the break is over
+      this.releaseMark = 0;
+      this.backupMarks = new WeakMap();
+      this.fastAutoplay.breakOver();
+      this.earlyReload.breakOver();
       return fromPage(text);
     }
-    this.setBlocking(true, () => this.breakInfo(text, url, "stitched"));
-    this.emit({ type: "adDetected" });
+    if (over) {
+      this.setBlocking(false);
+    } else {
+      this.setBlocking(true, () => this.breakInfo(text, url, "stitched"));
+      this.emit({ type: "adDetected" });
+    }
 
     const dump: string[] = [];
 
@@ -321,7 +391,14 @@ export class Player {
     // and one type after another took 0.44 s each, B-056)
     let behind: { type: string; variant?: StreamUrl; text: string; source: string } | null = null;
     const target = this.variantTarget(url);
-    const types = this.backupPlayerTypes().filter((type) => (this.contaminatedUntil.get(type) ?? 0) <= Date.now());
+    // F-42: site@ps4 at prerolls only (a playlist without a roll: unknown, it is tried)
+    // F-53: with fastAutoplayFirst (default on, with lowQualityFallback), autoplay first after a break only it served
+    const ordered = this.fastAutoplay.order(this.backupPlayerTypes(breakDetails(text).roll ?? "load"), this.setting?.fastAutoplayFirst !== false && this.setting?.lowQualityFallback !== false);
+    const types = ordered.filter((type) => (this.contaminatedUntil.get(type) ?? 0) <= Date.now());
+    // a type skipped by F-10 had ads in this break
+    for (const type of ordered) if (!types.includes(type)) this.fastAutoplay.hadAds(type);
+    // F-54: whether a type gave no backup for another reason than ads at this poll
+    let notAds = false;
     // F-34 (T-838): with awaitPendingTokens (default on), the token requests already in flight for types with no
     // master (F-22's at the load, F-19's before a midroll) are waited for, PENDING_TOKENS_MS at most: at a preroll the
     // first poll with ads came 0.76 s after the load and every type had no master yet, so its ads went out blank
@@ -338,6 +415,8 @@ export class Player {
         if (!backup.data) {
           // F-31: why this type gave no backup
           this.tried(type, backup.contaminated ? "ads" : backup.status != null ? "status" : "noMaster", backup.status);
+          if (backup.contaminated) this.fastAutoplay.hadAds(type);
+          else notAds = true;
           continue;
         }
         const source = withoutQuery(backup.variant?.url ?? type);
@@ -371,7 +450,48 @@ export class Player {
     if (!merged.remaining.length || this.setting?.stripFallback === false) return { ...fromPage(merged.text, content), adsLeft };
     const blanked = blankAds(merged.text, merged.remaining, url);
     this.listBlank(blanked.uris, blanked.segments);
+    this.reloadIfOnlyBlank(merged.text, merged.remaining.length, text, !notAds);
     return { ...fromPage(this.adMarkers(blanked.text), content), adsLeft, blank: true };
+  }
+
+  // F-38 (T-849): the page's playlist without the ad block Twitch holds after the break's stitched ads (early-release.ts):
+  // the player gets the live segments 26 s sooner (median, B-066) instead of backups or blank segments. The ad segments
+  // dropped are answered blank if the player asks for them. F-39: with liveMarkerBreakEnd (default on) the break's state
+  // ends at the first such poll; the reload of F-15 is skipped for a released break, as the reference script's
+  // EarlyReleaseSkipReload.
+  // Later polls of the break are released too while no new stitched ad starts, also once the marker left the window.
+  private releaseHeld(text: string, url: string): Given | null {
+    if (this.setting?.earlyAdRelease === false) return null;
+    const release = releaseHeldAds(text, RELEASE_LIVE_SEGMENTS, this.releaseMark);
+    if (!release) return null;
+    const first = !this.releaseMark;
+    this.releaseMark = release.mark;
+    this.listBlank(release.held.map((uri) => resolveUri(uri, url)), 0);
+    const ends = this.setting?.liveMarkerBreakEnd !== false;
+    this.adBreak.poll(!ends, true);
+    this.playingAds = !ends;
+    if (ends) this.setBlocking(false);
+    else this.setBlocking(true, () => this.breakInfo(text, url, "stitched"));
+    // F-23: the released playlist numbers the stream as Twitch's after the break does
+    this.pageSequence = sequenceReference(release.text) ?? this.pageSequence;
+    if (first) {
+      this.sequenceShifts.clear();
+      this.scope.logger("early release:", release.dropped, "segments,", release.seconds, "s");
+      this.emit({ type: "earlyRelease", count: release.dropped });
+    }
+    return fromPage(release.text);
+  }
+
+  // F-38 (T-849): a backup whose own stitched ads are over, without its held block, when that leaves it clean; per
+  // server, later polls of the break too while no new stitched ad starts
+  private releaseBackup(type: string, server: object, text: string): string | null {
+    if (this.setting?.earlyAdRelease === false) return null;
+    const mark = this.backupMarks.get(server) ?? 0;
+    const release = releaseHeldAds(text, RELEASE_LIVE_SEGMENTS, mark);
+    if (!release || !isCleanBackup(release.text)) return null;
+    this.backupMarks.set(server, release.mark);
+    if (!mark) this.emit({ type: "backupReleased", playerType: type, count: release.dropped });
+    return release.text;
   }
 
   // F-20 (T-811): with stripAdMarkers (default on), a playlist Purple delivers with blanked ad segments or an announced
@@ -379,17 +499,39 @@ export class Player {
   private adMarkers = (text: string) => (this.setting?.stripAdMarkers === false ? text : stripAdDateranges(text));
 
   // F-09, F-10: what one type's answer leaves for the next polls: a new token when it gave no clean backup, the type
-  // left out for CONTAMINATED_MS when its backups had ads; its playlists for the merge (E5)
+  // left out for CONTAMINATED_MS when its backups had ads; its playlists for the merge (E5).
+  // F-40 (T-848): with holdBackupTokens (default on), the new token is added next to the type's first master instead of
+  // replacing it: the token asked before the break gets out of its ad sooner than the ones asked inside it (B-062, B-065:
+  // 809 tokens at 11 breaks listed ad segments from their first answer), when F-38 can release it, while each new token
+  // still brings the live segments before its own ad for the merge (B-012, E5). A type has two masters at most.
+  // The reference script holds its backup instead of asking new tokens; Purple's merge needs the new ones
+  // (L2-15)
   private noteBackup(type: string, backup: { data: string | null; dump: string[]; contaminated: boolean }, dump: string[]) {
-    if (!backup.data) this.currentStream().createStreamAccess(type, this.integrityToken, tokenParams(type).platform);
+    const hold = this.setting?.holdBackupTokens !== false;
+    if (!backup.data) this.currentStream().createStreamAccess(type, this.integrityToken, tokenParams(type).platform, hold);
     if (backup.dump) dump.push(...backup.dump);
     if (backup.contaminated && !backup.data) this.contaminatedUntil.set(type, Date.now() + CONTAMINATED_MS);
   }
 
+  // F-54 (T-855): with earlyReloadPolls (default 3), the player is reloaded after that many polls in a row whose playlist
+  // lists only blank segments, unless every backup type had ads (early-reload.ts)
+  private reloadIfOnlyBlank(given: string, blanks: number, text: string, allAds: boolean) {
+    const value = this.setting?.earlyReloadPolls;
+    const threshold = typeof value === "number" && Number.isFinite(value) ? value : EARLY_RELOAD_POLLS;
+    const segments = given.split("\n").filter((line) => line.startsWith("#EXTINF")).length;
+    const reload = this.earlyReload.poll({ allBlank: segments > 0 && blanks >= segments, allAds, pods: podLength(text), threshold, lastReloadAt: this.lastReloadAt, now: Date.now() });
+    if (!reload) return;
+    this.emit({ type: "earlyReload" });
+    this.reload();
+  }
+
   private useBackup(type: string, variant: StreamUrl | undefined, text: string, source: string): Given {
-    // F-10: autoplay and picture-by-picture (360p) are never pinned (T-802: the next midroll started on the 360p master)
-    if (type !== StreamType.AUTOPLAY && type !== StreamType.PICTURE) this.pinnedType = type;
+    // F-10: autoplay and picture-by-picture (360p) are never pinned (T-802: the next midroll started on the 360p master);
+    // F-41: autoplay~anon neither; F-42: site@ps4 neither (prerolls only)
+    if (type !== StreamType.AUTOPLAY && type !== StreamType.PICTURE && type !== ANONYMOUS_AUTOPLAY && type !== PS4_SITE) this.pinnedType = type;
     this.emit({ type: "backupUsed", playerType: type, quality: variant?.quality });
+    this.fastAutoplay.servedType(type);
+    this.earlyReload.fed();
     return { text, source };
   }
 
@@ -426,8 +568,13 @@ export class Player {
   // F-09: the setting's list (default: DEFAULT_BACKUP_PLAYER_TYPES); autoplay only with lowQualityFallback (default on), last.
   // F-35: the android types between them.
   // F-10: with pinBackupPlayerType (default on), the type of the last clean backup goes first.
-  backupPlayerTypes(): string[] {
-    const types = (this.setting?.backupPlayerTypes ?? DEFAULT_BACKUP_PLAYER_TYPES).filter((type) => type !== StreamType.AUTOPLAY);
+  // `roll` (F-42): the break's; "load" for the tokens asked at a load (F-22), before any break is known
+  backupPlayerTypes(roll?: Roll | "load"): string[] {
+    const custom = Array.isArray(this.setting?.backupPlayerTypes);
+    const types = (this.setting?.backupPlayerTypes ?? DEFAULT_BACKUP_PLAYER_TYPES).filter((type) => type !== StreamType.AUTOPLAY && type !== ANONYMOUS_AUTOPLAY);
+    // F-43 (T-850): with homeBackups (default on), channel_home_live and dashboard after site in the default list (a
+    // list of the setting is used as it is)
+    if (this.setting?.homeBackups !== false && !custom) types.splice(types.indexOf(StreamType.SITE) + 1, 0, ...HOME_BACKUP_TYPES);
     // F-35: with androidBackups (default on), site@android before the list's picture-by-picture (T-846; after the list
     // when it has none) and picture-by-picture@android after the list; a list that names one of them keeps it where it is
     if (this.setting?.androidBackups !== false) {
@@ -437,10 +584,19 @@ export class Player {
       }
       if (!types.includes(ANDROID_PICTURE)) types.push(ANDROID_PICTURE);
     }
+    // F-42 (T-850): with ps4PrerollBackup (default on), site@ps4 first in the default list at a preroll, a load and a
+    // break of unknown roll
+    if (this.setting?.ps4PrerollBackup !== false && !custom && roll !== "midroll" && roll != null) types.unshift(PS4_SITE);
     const pinned = this.setting?.pinBackupPlayerType !== false && this.pinnedType && types.includes(this.pinnedType) ? this.pinnedType : null;
     const ordered = pinned ? [pinned, ...types.filter((type) => type !== pinned)] : types;
-    return this.setting?.lowQualityFallback === false ? ordered : [...ordered, StreamType.AUTOPLAY];
+    if (this.setting?.lowQualityFallback === false) return ordered;
+    // F-41 (T-848): with anonymousAutoplay (default on) and the page logged in, autoplay~anon before autoplay
+    const anonymous = this.setting?.anonymousAutoplay !== false && this.loggedIn() ? [ANONYMOUS_AUTOPLAY] : [];
+    return [...ordered, ...anonymous, StreamType.AUTOPLAY];
   }
+
+  // F-41: the page's GQL requests carry the viewer's Authorization (F-05)
+  private loggedIn = () => Object.entries(this.scope.gqlHeaders ?? {}).some(([name, value]) => name.toLowerCase() === "authorization" && !!value);
 
   // `status` (F-31): the HTTP status of the last playlist request that failed, 0 for a network error
   async fetchm3u8ByStreamType(accessType: StreamType | string, target: VariantTarget = { quality: this.quality }): Promise<{ data: string | null; dump: string[]; contaminated: boolean; variant?: StreamUrl; status?: number }> {
@@ -463,30 +619,48 @@ export class Player {
       let text: string;
       try {
         if (!streamUrl) throw new Error("Stream Type: " + accessType + " - no variant");
-        let response: Response;
+        // F-52: with backupFetchTimeout (default on), aborted after BACKUP_FETCH_TIMEOUT_MS, its body included: a backup
+        // that does not answer held the whole poll (the player waits for its playlist)
+        const abort = this.setting?.backupFetchTimeout !== false && typeof AbortController === "function" ? new AbortController() : null;
+        const timer = abort ? setTimeout(() => abort.abort(), BACKUP_FETCH_TIMEOUT_MS) : undefined;
         try {
-          response = await this.scope.request(streamUrl.url);
-        } catch (e) {
-          status = 0;
-          this.emit({ type: "requestFailed", what: "playlist", status: 0, playerType: accessType });
-          throw e;
+          let response: Response;
+          try {
+            response = await (abort ? this.scope.request(streamUrl.url, { signal: abort.signal }) : this.scope.request(streamUrl.url));
+          } catch (e) {
+            status = 0;
+            this.emit({ type: "requestFailed", what: "playlist", status: 0, playerType: accessType });
+            throw e;
+          }
+          if (!response.ok) {
+            status = response.status;
+            this.emit({ type: "requestFailed", what: "playlist", status: response.status, playerType: accessType });
+            throw new Error("Stream Type: " + accessType + " - status " + response.status);
+          }
+          text = await response.text();
+        } finally {
+          clearTimeout(timer);
         }
-        if (!response.ok) {
-          status = response.status;
-          this.emit({ type: "requestFailed", what: "playlist", status: response.status, playerType: accessType });
-          throw new Error("Stream Type: " + accessType + " - status " + response.status);
-        }
-        text = await response.text();
       } catch (e) {
         this.scope.logger(e);
         this.currentStream().removeServer(server);
         continue;
       }
       dump.push(text);
-      // T-204: a backup announcing its own break is dropped like one with ads; its live segments still serve the merge
+      // T-204: a backup announcing its own break is dropped like one with ads; its live segments still serve the merge.
+      // F-38: one whose own stitched ads are over goes without its held block
+      const released = isCleanBackup(text) ? null : this.releaseBackup(accessType, server, text);
+      if (released) {
+        data = released;
+        variant = streamUrl;
+        this.scope.logger("Stream Type: " + accessType + " - released");
+        break;
+      }
       if (!isCleanBackup(text)) {
         this.scope.logger("Stream Type: " + accessType + (this.isAds(text) ? " - Ads found" : " - Break announced"));
-        this.currentStream().removeServer(server);
+        // F-40 (T-848): with holdBackupTokens (default on) the type's first master (its oldest token) stays through its
+        // ads; the others go, as every one did before
+        if (this.setting?.holdBackupTokens === false || server !== servers[0]) this.currentStream().removeServer(server);
         contaminated = true;
         continue;
       } else {
@@ -514,6 +688,8 @@ export class Player {
     this.pageSequence = null;
     this.sequenceShifts.clear();
     this.delivered = null;
+    this.releaseMark = 0;
+    this.backupMarks = new WeakMap();
   }
 
   // T-407: the variant of the player's master a media playlist URL belongs to; else the quality the player reported

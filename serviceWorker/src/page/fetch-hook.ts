@@ -23,6 +23,9 @@ export type FetchHookHandlers = {
   // T-301 (F-04): requests to edge.ads.twitch.tv get an empty 200 in the page while this returns true
   blockCsai?: () => boolean;
   onCsaiBlocked?: (url: string) => void;
+  // F-47 (T-852): other ad requests answered the same way (on a video on demand page, page/vod-ads.ts)
+  blockAd?: (url: string) => boolean;
+  onAdBlocked?: (url: string) => void;
   // T-838 (F-31): each call that reaches the hook (the page's own wrapper of fetch may call through to it)
   onCall?: () => void;
 };
@@ -109,6 +112,20 @@ export function createFetchHook(original: typeof fetch, handlers: FetchHookHandl
     }
     if (blocked) {
       handlers.onCsaiBlocked?.(urlOf(input));
+      return new Response("", { status: 200 });
+    }
+    let other = false;
+    try {
+      other = handlers.blockAd?.(urlOf(input)) === true;
+    } catch {
+      other = false;
+    }
+    if (other) {
+      try {
+        handlers.onAdBlocked?.(urlOf(input));
+      } catch {
+        // the count is not worth the answer
+      }
       return new Response("", { status: 200 });
     }
 

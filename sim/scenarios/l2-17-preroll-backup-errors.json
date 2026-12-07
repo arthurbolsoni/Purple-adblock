@@ -1,0 +1,12 @@
+{
+  "id": "L2-17",
+  "description": "A preroll of 14 segments on every playerType from each session's first poll (B-012), the page's token (popout, F-12) starting its playlist at its first segment (B-029, fromZero), and embed answered with a server error (B-015): site has ads and embed has no master, so the playlists given to the player list only blank segments (F-14) while a type failed for another reason than ads (F-54's case); a session after a reload gets its own preroll",
+  "channel": "simchannel",
+  "variants": [
+    { "name": "720p30", "resolution": "1280x720", "bandwidth": 3000000, "codecs": "avc1.4D401F,mp4a.40.2", "live": "live-720p", "ad": "ad-720p" },
+    { "name": "360p30", "resolution": "640x360", "bandwidth": 800000, "codecs": "avc1.4D401E,mp4a.40.2", "live": "live-360p", "ad": "ad-360p" }
+  ],
+  "breaks": [{ "at": 0, "segments": 14, "roll": "PREROLL", "title": "Amazon|SIMPREROLL" }],
+  "playerTypes": { "default": { "breaks": true }, "popout": { "breaks": true, "fromZero": true } },
+  "gql": { "errors": { "embed": "service error" } }
+}

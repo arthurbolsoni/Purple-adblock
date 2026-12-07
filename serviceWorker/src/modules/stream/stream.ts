@@ -35,11 +35,12 @@ export class Stream {
   }
 
   //create a new stream access; a call while one is in flight for the same playerType waits for it (T-105)
-  createStreamAccess(playerType: StreamType | string, integrityToken: string, platform = "web"): Promise<void> {
+  // `keepFirst` (F-40): the new master replaces the type's masters but the first (its oldest token)
+  createStreamAccess(playerType: StreamType | string, integrityToken: string, platform = "web", keepFirst = false): Promise<void> {
     const inFlight = this.pendingAccess.get(playerType);
     if (inFlight) return inFlight;
 
-    const request = this.requestStreamAccess(playerType, integrityToken, platform).finally(() => this.pendingAccess.delete(playerType));
+    const request = this.requestStreamAccess(playerType, integrityToken, platform, keepFirst).finally(() => this.pendingAccess.delete(playerType));
     this.pendingAccess.set(playerType, request);
     return request;
   }
@@ -55,11 +56,12 @@ export class Stream {
   }
 
   // F-31: a type whose token request gives no token is "noToken", one whose usher request gives no master "noMaster"
-  private async requestStreamAccess(playerType: StreamType | string, integrityToken: string, platform: string): Promise<void> {
+  private async requestStreamAccess(playerType: StreamType | string, integrityToken: string, platform: string, keepFirst = false): Promise<void> {
     let streamDataAccess: { token: string; signature: string };
     try {
       // F-35: the token of <playerType>@<platform> is asked for the playerType; the server keeps the full name
-      streamDataAccess = await this.twitchService.playbackAccessToken(this.channelName, tokenParams(playerType).playerType, integrityToken, platform, playerType);
+      const params = tokenParams(playerType);
+      streamDataAccess = await this.twitchService.playbackAccessToken(this.channelName, params.playerType, integrityToken, platform, playerType, params.anonymous);
     } catch (e) {
       this.scope.logger(e);
       this.tried(playerType, "noToken");
@@ -68,11 +70,11 @@ export class Stream {
     try {
       this.scope.logger("New Connection: ", playerType, streamDataAccess.token.includes('"hide_ads":true'));
       const m3u8Text = await this.twitchService.getM3U8(this.channelName, streamDataAccess, this.usherUrl, playerType);
-      // the new master replaces the playerType's previous server
+      // the new master replaces the playerType's previous server (F-40: but the first one, with keepFirst)
       const previous = this.getStreamByStreamType(playerType);
       const before = this.serverList.length;
       this.setStreamAccess(m3u8Text, playerType);
-      if (this.serverList.length > before) previous.forEach((server) => this.removeServer(server));
+      if (this.serverList.length > before) previous.slice(keepFirst ? 1 : 0).forEach((server) => this.removeServer(server));
       else this.tried(playerType, "noMaster");
     } catch (e) {
       this.scope.logger(e);

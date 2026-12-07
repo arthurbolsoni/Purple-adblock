@@ -157,6 +157,24 @@ describe("Stream.createStreamAccess", () => {
     expect(stream.getStreamByStreamType(StreamType.SITE)).toHaveLength(0);
   });
 
+  // F-40 (T-848): keepFirst keeps the type's first master next to the new one; without it the new one replaces all
+  test("a new master replaces the type's masters; with keepFirst, all but the first (two at most)", async () => {
+    const context = makeContext((url) =>
+      url.startsWith("https://gql.twitch.tv/gql") ? Response.json({ data: { streamPlaybackAccessToken: { value: "{}", signature: "SIG" } } }) : new Response(MASTER),
+    );
+    const stream = new Stream("channel", context);
+    stream.setStreamAccess(MASTER, StreamType.SITE);
+    const [first] = stream.serverList;
+    await stream.createStreamAccess(StreamType.SITE, "INTEGRITY", "web", true);
+    await stream.createStreamAccess(StreamType.SITE, "INTEGRITY", "web", true);
+    const kept = stream.getStreamByStreamType(StreamType.SITE);
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toBe(first);
+    await stream.createStreamAccess(StreamType.SITE, "INTEGRITY");
+    expect(stream.getStreamByStreamType(StreamType.SITE)).toHaveLength(1);
+    expect(stream.getStreamByStreamType(StreamType.SITE)[0]).not.toBe(first);
+  });
+
   // T-105
   test("two concurrent calls for one playerType make one token and one usher request, and store one server", async () => {
     const context = makeContext((url) =>

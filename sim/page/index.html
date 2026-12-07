@@ -1,23 +1,60 @@
 <!doctype html>
 <!--
   Isolated player page for level 2 (T-008). Served by sim/ at
-  /page/index.html?channel=<name>[&purple=0][&debug=1][&settings=<JSON>][&src=<master URL instead of usher>][&csai=1].
+  /page/index.html?channel=<name>[&purple=0][&debug=1][&settings=<JSON>][&src=<master URL instead of usher>][&csai=1]
+  [&react=1][&fault=nudge|wedge|wedge-reload][&reloadMute=1][&reloadPause=1][&visibility=1][&sound=1]
+  [&hook2=nosub|other|tns-before|tns-after].
   Like Twitch's page: Purple's bundle first (unless purple=0, the L2-08 control), then /integrity and a
   PlaybackAccessToken request as "site" on gql.twitch.tv, the v2 usher URL with that token, and the IVS player.
   Every Twitch hostname is answered by sim/ through the e2e Fetch bridge; nothing reaches Twitch.
   State for the tests: window.__l2 (steps, token player_type, player state changes and errors).
+  Opt-ins for the page recoveries (L2-16 to L2-18), each recorded in window.__l2:
+  - react=1: a React root under #root like Twitch's page (a player with getHTMLVideoElement, pause, play and its quality;
+    a player state with setSrc, which loads the same usher URL again), so Purple's reload and pause/play find the
+    player (page/player-reload.ts); every call in __l2.react.
+  - fault=nudge: 2 s after Purple's page says a break starts (adState), the <video> stops (playbackRate 0) and reads
+    readyState 1 until something sets its currentTime (F-44's case, the decoder stopped with media ahead).
+    fault=wedge: when the break ends, getVideoPlaybackQuality's frame count stays still while the playhead moves
+    (F-45's case) until the player's pause (wedge) or its setSrc (wedge-reload). Each step in __l2.faults; 40 s at most.
+  - reloadMute=1: the player mutes itself 1 s after setSrc, as Twitch's player can after a reload (F-55's case).
+  - reloadPause=1: the <video> pauses 500 ms after setSrc, after the play() that follows it, as an element can land
+    paused after a reload (F-57's case); its paused state 5 s after setSrc in __l2.react (after5s).
+  - visibility=1: document.visibilityState and document.hidden read what window.__l2SetHidden(true|false) last set,
+    which also dispatches visibilitychange (F-57, F-58: a hidden tab without a second tab); each change in __l2.react.
+  - sound=1: the first click on the page unmutes the player (the browser lets a page play sound after a click).
+  - hook2=nosub|other: after Purple's hook, a second script assigns window.Worker a class built on the Worker the page
+    had before Purple (nosub: TwitchNoSub's markers; other: a class that names Twitch), for F-56; the outcome is read
+    from Purple's events. hook2=tns-before|tns-after: TwitchNoSub's own app.js before or after Purple's bundle.
 -->
 <html>
   <head>
     <meta charset="utf-8" />
     <title>purple level 2</title>
     <script>
-      window.__l2 = { steps: [], states: [], errors: [], tokenPlayerType: null };
+      window.__l2 = { steps: [], states: [], errors: [], tokenPlayerType: null, react: [], faults: [] };
       const params = new URLSearchParams(location.search);
+      if (params.get("visibility") === "1") {
+        let hidden = false;
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        window.__l2SetHidden = (value) => {
+          hidden = value === true;
+          window.__l2.react.push({ at: Date.now(), call: "visibility", hidden });
+          document.dispatchEvent(new Event("visibilitychange"));
+        };
+      }
+      // hook2: the Worker before Purple's hook (in the e2e runs, the recorder's wrapper of the native one)
+      window.__workerBeforePurple = window.Worker;
+      // hook2=tns-before|tns-after: TwitchNoSub's own app.js (sim/page/tns/, downloaded by L2-18) before or after Purple's
+      // bundle, as its extension injects it, with its worker patch's URL
+      const tns = '<script src="/page/tns/app.js" data-tns-patch-url="' + location.origin + '/page/tns/patch_amazonworker.js"><\/script>';
+      if (params.get("hook2") === "tns-before") document.write(tns);
       if (params.get("purple") !== "0") document.write('<script src="/page/purple.js"><\/script>');
+      if (params.get("hook2") === "tns-after") document.write(tns);
     </script>
   </head>
   <body>
+    <div id="root"></div>
     <video id="video" playsinline muted style="width: 640px"></video>
     <script src="/page/ivs.js"></script>
     <script>
@@ -32,6 +69,8 @@
             window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "", debug: params.get("debug") === "1", ...stored } }, "*");
           await fetch("https://gql.twitch.tv/integrity", { method: "POST", headers: { "Client-Id": "simclient" } });
           l2.steps.push("integrity");
+          // after the settings message above was read, before the player creates its worker
+          if (params.get("hook2") === "nosub" || params.get("hook2") === "other") assignSecondWorkerHook(params.get("hook2"));
           const body = JSON.stringify({
             operationName: "PlaybackAccessToken_Template",
             query: "query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, $playerType: String!, $platform: String!) { streamPlaybackAccessToken(channelName: $login, params: {platform: $platform, playerBackend: \"mediaplayer\", playerType: $playerType}) @include(if: $isLive) { value signature __typename } }",
@@ -46,8 +85,16 @@
             new URLSearchParams({ token: token.value, sig: token.signature, allow_source: "true", fast_bread: "true", player_backend: "mediaplayer", playlist_include_framerate: "true", reassignments_supported: "true", supported_codecs: "av1,h265,h264", p: String(Math.floor(Math.random() * 1e7)) });
           const assets = "/page/node_modules/amazon-ivs-player/dist/assets/";
           const player = IVSPlayer.create({ wasmWorker: location.origin + assets + "amazon-ivs-wasmworker.min.js", wasmBinary: location.origin + assets + "amazon-ivs-wasmworker.min.wasm" });
-          player.attachHTMLVideoElement(document.getElementById("video"));
+          const video = document.getElementById("video");
+          player.attachHTMLVideoElement(video);
           player.setMuted(true);
+          if (params.get("react") === "1") installReactRoot(player, video, usher);
+          if (params.get("fault")) installFault(params.get("fault"), video);
+          if (params.get("sound") === "1")
+            document.addEventListener("click", () => {
+              player.setMuted(false);
+              l2.sound = { at: Date.now(), muted: video.muted };
+            }, { once: true });
           player.setAutoplay(true);
           player.addEventListener(IVSPlayer.PlayerState.PLAYING, () => l2.states.push({ at: Date.now(), state: "PLAYING" }));
           player.addEventListener(IVSPlayer.PlayerState.BUFFERING, () => l2.states.push({ at: Date.now(), state: "BUFFERING" }));
@@ -66,6 +113,124 @@
           l2.errors.push(String((error && error.stack) || error).slice(0, 300));
         }
       })();
+
+      // the fault's hooks into the player calls (react=1)
+      const faultHooks = { pause() {}, reload() {} };
+
+      function installReactRoot(player, video, usher) {
+        const l2 = window.__l2;
+        const log = (call, extra) => l2.react.push({ at: Date.now(), call, ...extra });
+        const twitchPlayer = {
+          getHTMLVideoElement: () => video,
+          pause: () => {
+            log("pause");
+            faultHooks.pause();
+            player.pause();
+          },
+          play: () => {
+            log("play");
+            player.play();
+            return Promise.resolve();
+          },
+          core: { state: { quality: { group: "720p30" } } },
+        };
+        const holder = { setPlayerActive() {}, props: { mediaPlayerInstance: { playerInstance: twitchPlayer } } };
+        const playerState = {
+          setSrc: (options) => {
+            // Purple's reload writes video-quality before setSrc, F-55 writes the saved keys back 3 s later
+            log("setSrc", { options, muted: video.muted, quality: localStorage.getItem("video-quality") });
+            faultHooks.reload();
+            player.load(usher);
+            player.play();
+            if (params.get("reloadMute") === "1")
+              setTimeout(() => {
+                player.setMuted(true);
+                log("mutedByPlayer", { muted: video.muted });
+              }, 1000);
+            if (params.get("reloadPause") === "1") {
+              setTimeout(() => {
+                video.pause();
+                log("pausedByPlayer", { paused: video.paused });
+              }, 500);
+              setTimeout(() => log("after5s", { paused: video.paused }), 5000);
+            }
+          },
+          setInitialPlaybackSettings() {},
+        };
+        const fiber = (stateNode, child, sibling) => ({ stateNode, child, sibling });
+        document.getElementById("root")["__reactContainer$l2"] = fiber(null, fiber({}, fiber(holder, undefined, fiber({ other: true }, undefined, fiber(playerState)))));
+      }
+
+      function installFault(kind, video) {
+        const l2 = window.__l2;
+        const log = (event, extra) => l2.faults.push({ at: Date.now(), event, ...extra });
+        const media = HTMLMediaElement.prototype;
+        const time = Object.getOwnPropertyDescriptor(media, "currentTime");
+        const rate = Object.getOwnPropertyDescriptor(media, "playbackRate");
+        const quality = HTMLVideoElement.prototype.getVideoPlaybackQuality;
+        let active = false;
+        let done = false;
+        const end = (why) => {
+          if (!active) return;
+          active = false;
+          done = true;
+          for (const key of ["currentTime", "playbackRate", "readyState", "getVideoPlaybackQuality"]) delete video[key];
+          if (kind === "nudge") rate.set.call(video, 1);
+          log("end", { why, currentTime: time.get.call(video) });
+        };
+        const startNudge = () => {
+          if (active || done) return;
+          active = true;
+          rate.set.call(video, 0);
+          Object.defineProperty(video, "playbackRate", { configurable: true, get: () => 0, set: () => {} });
+          Object.defineProperty(video, "readyState", { configurable: true, get: () => 1 });
+          Object.defineProperty(video, "currentTime", {
+            configurable: true,
+            get: () => time.get.call(video),
+            set: (value) => {
+              log("seek", { from: time.get.call(video), to: value });
+              end("seek");
+              time.set.call(video, value);
+            },
+          });
+          log("start", { currentTime: time.get.call(video) });
+          setTimeout(() => end("timeout"), 40000);
+        };
+        const startWedge = () => {
+          if (active || done) return;
+          active = true;
+          const frozen = quality.call(video).totalVideoFrames;
+          video.getVideoPlaybackQuality = () => {
+            const real = quality.call(video);
+            return { creationTime: real.creationTime, droppedVideoFrames: real.droppedVideoFrames, corruptedVideoFrames: real.corruptedVideoFrames, totalVideoFrames: frozen };
+          };
+          log("start", { currentTime: time.get.call(video), frames: frozen });
+          setTimeout(() => end("timeout"), 40000);
+        };
+        faultHooks.pause = () => kind === "wedge" && end("pausePlay");
+        faultHooks.reload = () => end("reload");
+        window.addEventListener("message", (event) => {
+          if (event.data?.type !== "adState" || done) return;
+          log("adState", { value: event.data.value });
+          if (kind === "nudge" && event.data.value === true) setTimeout(startNudge, 2000);
+          // at the splice itself: F-45 ends its watch after 3 ticks with frames decoded
+          if (kind.startsWith("wedge") && event.data.value === false) startWedge();
+        });
+      }
+
+      function assignSecondWorkerHook(kind) {
+        const Before = window.__workerBeforePurple;
+        const Hook =
+          kind === "nosub"
+            ? class extends Before {
+                patch = "besuper/";
+              }
+            : class extends Before {
+                hook = "twitch worker";
+              };
+        window.Worker = Hook;
+        window.__l2.hook2 = { kind, kept: window.Worker === Hook };
+      }
     </script>
   </body>
 </html>

@@ -140,14 +140,14 @@ describe("extension builds (T-701)", () => {
     expect(notices).toContain("The above copyright notice and this permission notice shall be included in all");
   });
 
-  // the copied parts are the same bytes in ryanbr's file (MIT) and in Brave's copy: the files carry the MIT notice
-  // with the source URLs, no MPL notice, and THIRD-PARTY-NOTICES.md names them
+  // the copied parts are the same bytes in the maintained fork's file (MIT) and in Brave's copy: the files carry the MIT
+  // notice with the source URLs, no MPL notice, and THIRD-PARTY-NOTICES.md names them
   test.each(["serviceWorker/src/modules/player/blank-segment.ts", "serviceWorker/src/page/player-reload.ts"])(
     "%s: TwitchAdSolutions' MIT notice and sources, no MPL notice (T-704)",
     (file) => {
       const text = readFileSync(join(ROOT, file), "utf8");
       expect(text).toContain("// Copyright (c) 2020-present TwitchAdSolutions Contributors\n");
-      expect(text).toContain("https://github.com/ryanbr/TwitchAdSolutions/blob/74f1248f22a61fcbb559882f93cb60ca25b414e8/vaft/vaft-ublock-origin.js");
+      expect(text).toContain("https://github.com/ryanbr/TwitchAdSolutions/tree/74f1248f22a61fcbb559882f93cb60ca25b414e8");
       expect(text).toContain("https://github.com/pixeltris/TwitchAdSolutions");
       expect(text).not.toContain("Mozilla Public License");
       expect(readFileSync(join(ROOT, "THIRD-PARTY-NOTICES.md"), "utf8")).toContain(`\`${file}\``);

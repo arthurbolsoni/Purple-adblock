@@ -10,6 +10,7 @@ import { FakeTwitch, sigFor, tokenFor } from "../harness/fake-twitch";
 import { StreamType } from "../../src/modules/stream/interface/stream.enum";
 import { stripAdDateranges } from "../../src/modules/player/m3u8";
 import { PENDING_TOKENS_MS } from "../../src/modules/player/player";
+import { scrubAdMarkup } from "../../src/modules/player/ad-markup";
 
 silenceConsole();
 
@@ -41,6 +42,9 @@ const setup = () => {
 };
 
 // The 2.6.7 chain (frontpage, then picture-by-picture), for tests about the mechanics rather than the type list (T-405)
+// F-49, F-50 (T-853): the playlist as the player gets it with both settings on (default)
+const scrubbed = (text: string) => scrubAdMarkup(text, { slots: true, urls: true });
+
 const twoTypes = (worker: ReturnType<typeof createWorkerScope>) =>
   worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false });
 
@@ -206,7 +210,11 @@ describe("worker pipeline", () => {
     expect(asked).toContain("site/web");
   });
 
-  test("ad break: a backup with ad segments is dropped and its live segments replace the ads by PROGRAM-DATE-TIME", async () => {
+  // F-40 (T-848): with holdBackupTokens (default on) the type keeps its master; off, it is dropped
+  test.each([
+    [true, 1],
+    [false, 0],
+  ])("ad break: a backup with ad segments is not used, its live segments replace the ads by PROGRAM-DATE-TIME; holdBackupTokens %p keeps %p master", async (hold, kept) => {
     const worker = setup();
     const midroll = fixture("m3u8/media-ssai-midroll.m3u8");
     // an ad segment at 12:10:00, not where the main stream has its ads: the backup is SSAI and dropped
@@ -220,11 +228,12 @@ describe("worker pipeline", () => {
     await worker.text(USHER);
     stream().setStreamAccess(masterFor("frontpage-"), StreamType.FRONTPAGE);
     stream().createStreamAccess = async () => {};
+    worker.player.setSettings({ ...worker.player.setting!, holdBackupTokens: hold });
 
     const out = await worker.text(MAIN);
 
     expect(uris(out)).toEqual(["live-2000.ts", "live-2001.ts", "live-2002.ts", "backup-3003.ts", "backup-3004.ts", "backup-3005.ts", "live-2006.ts", "live-2007.ts"]);
-    expect(stream().getStreamByStreamType(StreamType.FRONTPAGE)).toEqual([]);
+    expect(stream().getStreamByStreamType(StreamType.FRONTPAGE)).toHaveLength(kept);
     expect(worker.player.freeStream).toBe(true);
   });
 
@@ -508,13 +517,17 @@ ${variant}
   });
 
   // T-202: markers over live segments (the ad comes client-side): untouched, no backup lookup, no pause/play
-  test("a MARKED_LIVE playlist comes out identical, with no token request and no pause/play", async () => {
+  // F-49 (T-853): but its twitch-maf-ad DATERANGE, which the player shrinks the stream for
+  test("a MARKED_LIVE playlist comes out identical but its twitch-maf-ad line, with no token request and no pause/play", async () => {
     const worker = setup();
     const marked = fixture("m3u8/media-marked-live.m3u8");
     worker.twitch.mediaPlaylist(MAIN, marked);
     await worker.text(USHER);
+    const withoutSlot = marked.split("\n").filter((line) => !line.includes('CLASS="twitch-maf-ad"')).join("\n");
+    expect(withoutSlot).not.toBe(marked);
 
-    expect(await worker.text(MAIN)).toBe(marked);
+    expect(await worker.text(MAIN)).toBe(withoutSlot);
+    worker.player.setSettings({ ...worker.player.setting!, stripAdSlotMarkers: false });
     expect(await worker.text(MAIN)).toBe(marked);
     await Bun.sleep(5);
 
@@ -533,7 +546,7 @@ ${variant}
     worker.player.currentStream().setStreamAccess(masterFor("frontpage-"), StreamType.FRONTPAGE);
     worker.player.currentStream().createStreamAccess = async () => {};
 
-    expect(await worker.text(MAIN)).toBe(markedBackup);
+    expect(await worker.text(MAIN)).toBe(scrubbed(markedBackup));
   });
 
   // T-401 (F-05): backup token requests carry the headers of the page's GQL requests; the newest integrity token wins
@@ -563,6 +576,29 @@ ${variant}
       });
     }
     expect(worker.player.integrityToken).toBe("PAGE_INTEGRITY");
+  });
+
+  // F-41 (T-848): logged in, autoplay~anon's token request carries the page's headers but Authorization, autoplay's all
+  test("autoplay~anon: the page's GQL headers but Authorization; autoplay with them all", async () => {
+    const worker = setup();
+    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE] });
+    worker.twitch.mediaPlaylist(MAIN, fixture("m3u8/media-ssai-midroll.m3u8"));
+    const page = { "Client-Integrity": "PAGE_INTEGRITY", "X-Device-Id": "DEVICE_ID", Authorization: "OAuth OAUTH", "Client-Version": "CLIENT_VERSION", "Client-Session-Id": "SESSION_ID" };
+    worker.send("setGqlHeaders", page);
+    await worker.text(USHER);
+    await worker.text(MAIN);
+    await settle(() => worker.twitch.callsOf("gql").length === 4);
+
+    const gql = worker.twitch.callsOf("gql");
+    const variables = (call: (typeof gql)[number]) => JSON.parse(call.body!).variables;
+    const autoplay = gql.filter((call) => variables(call).playerType === StreamType.AUTOPLAY);
+    expect(autoplay).toHaveLength(2);
+    expect(autoplay.map((call) => variables(call).platform)).toEqual(["android", "android"]);
+    const [anonymous, viewer] = autoplay[0].headers.authorization ? [autoplay[1], autoplay[0]] : autoplay;
+    expect(anonymous.headers.authorization).toBeUndefined();
+    expect(anonymous.headers).toMatchObject({ "client-integrity": "PAGE_INTEGRITY", "x-device-id": "DEVICE_ID", "client-version": "CLIENT_VERSION", "client-session-id": "SESSION_ID" });
+    expect(viewer.headers.authorization).toBe("OAuth OAUTH");
+    expect(worker.player.backupPlayerTypes().slice(-2)).toEqual(["autoplay~anon", StreamType.AUTOPLAY]);
   });
 
   // T-402 (F-06): once the page offers its GQL bridge, backup token requests go through the page
@@ -682,7 +718,8 @@ ${variant}
 // T-405: the backup chain walks the player types of F-09; autoplay (platform android) only with lowQualityFallback
 describe("backup player types", () => {
   // F-09; picture-by-picture (360p) after the types that give 720p since T-819
-  const DEFAULT_ORDER = ["site", "popout", "frontpage", "mobile_web", "embed", "picture-by-picture", "autoplay"];
+  // F-43: channel_home_live and dashboard after site
+  const DEFAULT_ORDER = ["site", "channel_home_live", "dashboard", "popout", "frontpage", "mobile_web", "embed", "picture-by-picture", "autoplay"];
 
   const breakWith = (backups: Record<string, string | null>, main = fixture("m3u8/media-ssai-midroll.m3u8")) => {
     const worker = createWorkerScope();
@@ -705,7 +742,7 @@ describe("backup player types", () => {
     const gql = worker.twitch.callsOf("gql");
     expect(gql.map((c) => c.playerType)).toEqual(DEFAULT_ORDER);
     const platforms = gql.map((c) => JSON.parse(c.body!).variables.platform);
-    expect(platforms).toEqual(["web", "web", "web", "web", "web", "web", "android"]);
+    expect(platforms).toEqual(["web", "web", "web", "web", "web", "web", "web", "web", "android"]);
   });
 
   test("site with ads and popout clean: the popout playlist replaces the main one", async () => {
@@ -721,15 +758,28 @@ describe("backup player types", () => {
     expect(media.slice(2)).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
   });
 
-  // T-203: breaks whose segments carry no title or URI marker (B-035)
+  // T-203: breaks whose segments carry no title or URI marker (B-035). F-38 off: the numeric midroll's ad is over (its
+  // live source after the ad, 2 live segments after it), which F-38 releases (the next test)
   test.each(["media-midroll-numeric.m3u8", "media-preroll-ft.m3u8"])("%s: the popout backup replaces the main playlist", async (name) => {
     const clean = fixture("m3u8/backup-clean.m3u8");
     const worker = breakWith({ site: null, popout: clean }, fixture(`m3u8/${name}`));
     await worker.text(USHER);
+    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", earlyAdRelease: false });
     await worker.text(MAIN);
     await settle(() => worker.player.currentStream().serverList.length >= 2);
 
     expect(await worker.text(MAIN)).toBe(clean);
+  });
+
+  // F-38 (T-849): a stitched ad over, with 2 live segments after it, goes to the player without the ad block
+  test("media-midroll-numeric.m3u8: the main playlist released, its 2 live segments after the ad", async () => {
+    const clean = fixture("m3u8/backup-clean.m3u8");
+    const worker = breakWith({ site: null, popout: clean }, fixture("m3u8/media-midroll-numeric.m3u8"));
+    await worker.text(USHER);
+    const given = await worker.text(MAIN);
+    expect(given).toContain("#EXT-X-MEDIA-SEQUENCE:2006");
+    expect(given.split("\n").filter((line) => line.startsWith("#EXTINF"))).toEqual(["#EXTINF:2.000,live", "#EXTINF:2.000,live"]);
+    expect(given).not.toContain("twitch-stitched-ad");
   });
 
   // T-204: a backup that announces its own break (B-034, B-036) is not clean: the next type is tried
@@ -755,8 +805,8 @@ describe("backup player types", () => {
 
     const delivered = await worker.text(MAIN);
     expect(uris(delivered)).toEqual(["live-2000.ts", "live-2001.ts", "live-2002.ts", "backup-3003.ts", "backup-3004.ts", "backup-3005.ts", "live-2006.ts", "live-2007.ts"]);
-    // the only lines not taken from the main playlist are the three backup URIs
-    expect(delivered.split("\n").filter((line) => !main.includes(line))).toEqual([3003, 3004, 3005].map((n) => `https://edge.j.cloudfront.hls.ttvnw.net/v1/segment/backup-${n}.ts`));
+    // the only lines not taken from the main playlist (its ad URLs emptied, F-50) are the three backup URIs
+    expect(delivered.split("\n").filter((line) => !scrubbed(main).includes(line))).toEqual([3003, 3004, 3005].map((n) => `https://edge.j.cloudfront.hls.ttvnw.net/v1/segment/backup-${n}.ts`));
   });
 
   test("without lowQualityFallback, autoplay is not requested", async () => {
@@ -791,7 +841,8 @@ describe("pinned and contaminated backup types", () => {
       worker.twitch.mediaPlaylist(`${HOST}${type}-chunked.m3u8`, playlist);
     }
     await worker.text(USHER);
-    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: Object.keys(backups), lowQualityFallback: false, ...settings });
+    // F-40 off unless a test sets it: these tests count one master per type (F-40's second master has its own tests)
+    worker.player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: Object.keys(backups), lowQualityFallback: false, holdBackupTokens: false, ...settings });
     return worker;
   };
   // media playlists fetched by one poll, without the host
@@ -848,9 +899,9 @@ describe("pinned and contaminated backup types", () => {
     expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "picture-by-picture-chunked.m3u8"]);
   });
 
-  test("a type that returned ads is skipped for 5 s, with no new token, then tried again", async () => {
+  test("holdBackupTokens off: a type that returned ads is skipped for 5 s, with no new token, then tried again", async () => {
     setSystemTime(T0);
-    const worker = await breakWith({ popout: ads, frontpage: fixture("m3u8/backup-announced-break.m3u8") }, {}, midroll);
+    const worker = await breakWith({ popout: ads, frontpage: fixture("m3u8/backup-announced-break.m3u8") }, { holdBackupTokens: false }, midroll);
     await poll(worker);
     await servers(worker, 3);
     expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
@@ -865,6 +916,49 @@ describe("pinned and contaminated backup types", () => {
 
     setSystemTime(T0 + 5001);
     expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
+  });
+
+  // F-53 (T-854): a break only autoplay served after 4 source types had ads starts the next break with autoplay
+  test.each([
+    [true, ["chunked.m3u8", "autoplay-chunked.m3u8"]],
+    [false, ["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8", "embed-chunked.m3u8", "mobile_web-chunked.m3u8", "autoplay-chunked.m3u8"]],
+  ])("fastAutoplayFirst %p: the next break's first backup after one only autoplay served", async (fast, expected) => {
+    setSystemTime(T0);
+    const types = { popout: ads, frontpage: ads, embed: ads, mobile_web: ads };
+    const worker = await breakWith(types, { lowQualityFallback: true, parallelBackupFetch: false, fastAutoplayFirst: fast }, midroll, midroll, live, midroll);
+    worker.twitch.master("channel", masterFor("autoplay-"), "autoplay");
+    worker.twitch.mediaPlaylist(`${HOST}autoplay-chunked.m3u8`, clean);
+    await poll(worker);
+    await servers(worker, 6);
+    expect((await poll(worker)).text).toBe(clean); // every source type has ads, autoplay is clean
+    await poll(worker); // live: the break is over
+    await servers(worker, 6);
+
+    setSystemTime(T0 + 6000);
+    const next = await poll(worker);
+    expect(next.text).toBe(clean);
+    expect(next.media).toEqual(expected);
+  });
+
+  // F-40 (T-848): the type's first master stays next to the new token's; after F-10's 5 s both are read, the first one
+  // first (F-38 can release it), each new token replacing the one before it
+  test("holdBackupTokens on: a type that returned ads keeps its first master next to the new token's, two at most", async () => {
+    setSystemTime(T0);
+    const worker = await breakWith({ popout: ads }, { holdBackupTokens: true }, midroll);
+    await poll(worker);
+    await servers(worker, 1);
+    const first = worker.player.currentStream().getStreamByStreamType("popout")[0];
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8"]);
+    await servers(worker, 2);
+    const asked = worker.twitch.callsOf("gql").length;
+
+    setSystemTime(T0 + 5001);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "popout-chunked.m3u8"]);
+    await settle(() => worker.twitch.callsOf("gql").length > asked);
+    await Bun.sleep(5);
+    const kept = worker.player.currentStream().getStreamByStreamType("popout");
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toBe(first);
   });
 });
 
@@ -956,6 +1050,50 @@ describe("blank segments", () => {
     });
   });
 
+  // F-54 (T-855): polls whose playlist lists only blank segments, while a type gave no backup for another reason than
+  // ads, ask the page to reload the player; not when every type had ads (a new session gets its own ad, B-065)
+  describe("the player reloaded after polls with only blank segments (earlyReloadPolls)", () => {
+    const reloads = (worker: WorkerHarness) => worker.posted.filter((m) => m.type === "reload").length;
+    const told = (worker: WorkerHarness) => worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === "earlyReload").length;
+    // frontpage in its own preroll; picture-by-picture with no master (usher 404) unless `pictureMaster`
+    const blankPolls = async (polls: number, settings: Record<string, unknown> = {}, pictureMaster = false) => {
+      const worker = setup();
+      worker.twitch.master("channel", masterFor("frontpage-"), StreamType.FRONTPAGE);
+      if (pictureMaster) worker.twitch.master("channel", masterFor("picture-"), StreamType.PICTURE);
+      worker.twitch.mediaPlaylist(MAIN, preroll);
+      worker.twitch.mediaPlaylist(FRONTPAGE, preroll.replaceAll("/adsquared/ad-", "/adsquared/fp-"));
+      worker.twitch.mediaPlaylist(PICTURE, preroll.replaceAll("/adsquared/ad-", "/adsquared/pp-"));
+      worker.send("setSettings", { whitelist: [], toggleProxy: false, proxyUrl: "", debug: true, backupPlayerTypes: [StreamType.FRONTPAGE, StreamType.PICTURE], lowQualityFallback: false, pausePlayOnBreaks: false, ...settings });
+      await worker.text(USHER);
+      await settle(() => worker.player.currentStream().serverList.length >= (pictureMaster ? 3 : 2));
+      const texts = [];
+      for (let i = 0; i < polls; i++) texts.push(await worker.text(MAIN));
+      await Bun.sleep(5);
+      return { worker, texts };
+    };
+
+    test("3 polls with only blank segments, picture-by-picture with no master: one reload, told; one per ad of the pod", async () => {
+      setSystemTime(T0);
+      const { worker, texts } = await blankPolls(6);
+      expect(reloads(worker)).toBe(1);
+      expect(told(worker)).toBe(1);
+      // the playlists themselves are F-14's
+      expect(texts.every((text) => text === stripAdDateranges(preroll))).toBe(true);
+    });
+
+    test("every type with ads, or earlyReloadPolls 0: no reload", async () => {
+      setSystemTime(T0);
+      expect(reloads((await blankPolls(6, {}, true)).worker)).toBe(0);
+      expect(reloads((await blankPolls(6, { earlyReloadPolls: 0 })).worker)).toBe(0);
+    });
+
+    test("earlyReloadPolls 5: the reload at the 5th poll", async () => {
+      setSystemTime(T0);
+      expect(reloads((await blankPolls(4, { earlyReloadPolls: 5 })).worker)).toBe(0);
+      expect(reloads((await blankPolls(5, { earlyReloadPolls: 5 })).worker)).toBe(1);
+    });
+  });
+
   // a main playlist announcing its break (B-034) is MARKED_LIVE (T-202), but its last prefetch lines point at the first
   // ad segments: on twitch.tv the player fetched them before the first poll with ad segments
   // (docs/findings/2026-10-08-page-gql-headers.md)
@@ -1013,12 +1151,14 @@ describe("blank segments", () => {
     expect(adDateranges(await worker.text(MAIN))).toHaveLength(2);
   });
 
-  test("stripFallback off: an announced break comes out identical", async () => {
+  test("stripFallback off: an announced break comes out identical (its ad URLs emptied, F-50)", async () => {
     const announced = fixture("m3u8/backup-announced-break.m3u8");
     const worker = setup();
     worker.twitch.mediaPlaylist(MAIN, announced);
     worker.send("setSettings", { whitelist: [], toggleProxy: false, proxyUrl: "", stripFallback: false });
     await worker.text(USHER);
+    expect(await worker.text(MAIN)).toBe(scrubbed(announced));
+    worker.send("setSettings", { whitelist: [], toggleProxy: false, proxyUrl: "", stripFallback: false, scrubAdUrls: false });
     expect(await worker.text(MAIN)).toBe(announced);
   });
 
@@ -1519,9 +1659,31 @@ describe("backup types asked together", () => {
     expect((await poll({}, backups)).out).toBe(backups.frontpage);
   });
 
-  test("each type asked that gave no clean backup gets a new token, also after the one used", async () => {
+  test("holdBackupTokens off: each type asked that gave no clean backup gets a new token, also after the one used", async () => {
+    const backups = { site: ads("site"), frontpage: clean("front"), popout: ads("pop"), embed: ads("emb") };
+    expect((await poll({ holdBackupTokens: false }, backups)).tokens).toEqual([StreamType.SITE, StreamType.POPOUT, StreamType.EMBED]);
+    expect((await poll({ parallelBackupFetch: false, holdBackupTokens: false }, backups)).tokens).toEqual([StreamType.SITE]);
+  });
+
+  // F-40 (T-848): the new tokens still come (their live segments serve the merge, E5)
+  test("holdBackupTokens (default on): the same new tokens as without it", async () => {
     const backups = { site: ads("site"), frontpage: clean("front"), popout: ads("pop"), embed: ads("emb") };
     expect((await poll({}, backups)).tokens).toEqual([StreamType.SITE, StreamType.POPOUT, StreamType.EMBED]);
-    expect((await poll({ parallelBackupFetch: false }, backups)).tokens).toEqual([StreamType.SITE]);
+  });
+});
+
+// The reference script's replaceServerTimeInM3u8 puts the new response's SERVER-TIME into the master it answers from
+// its cache; Purple answers each usher request with the master that request fetched (docs/research.md, "Not brought")
+describe("usher master freshness", () => {
+  test("a second usher request gets its own master, SERVER-TIME included, untouched", async () => {
+    const worker = createWorkerScope();
+    const at = (time: string) => masterFor("").replace(/(DATA-ID="SERVER-TIME",VALUE=")[0-9.]+"/, `$1${time}"`);
+    const [first, second] = [at("1796598000.00"), at("1796598600.00")];
+    expect(first).toContain('VALUE="1796598000.00"');
+    expect(second).not.toBe(first);
+    worker.twitch.master("channel", first);
+    expect(await worker.text(USHER)).toBe(first);
+    worker.twitch.master("channel", second);
+    expect(await worker.text(USHER)).toBe(second);
   });
 });

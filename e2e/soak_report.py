@@ -6,7 +6,12 @@
 break on the main stream (the playlists the player got: all media playlists without Purple, the ones Purple
 delivered with it), and per break the server's playlists poll by poll (from the full texts the recorder keeps for
 playlists with ad markers), edge.ads.twitch.tv requests, Purple's backups, what reached the player, the ad overlay
-and video progress. Values that identify a viewer, a stream or an ad (ids, tokens, URLs) are never printed.
+and video progress. Per break also the measures of e2e/break_metrics.py: the page's playback (seconds the playhead stood
+still, each freeze with where it stood in the buffer, the picture frozen with the playhead moving, picture heights,
+reloads, jumps, seconds behind live, playhead and frames 4 s after the end), the main playlist (the finished ad block
+held after the stream is live again, the end against the declared end, the pod's ads), Purple's backups per type (clean
+on a fresh token or on the same one, the types given to the player, blank segments, tokens) and the outcome of its
+restarts. Values that identify a viewer, a stream or an ad (ids, tokens, URLs) are never printed.
 """
 import argparse
 import datetime
@@ -19,6 +24,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from soak import DRAIN, LIVE_CLASSES, ad_marks
+import break_metrics
 
 BREAK_GAP = 12     # seconds between two marked polls of one break
 AROUND = 180       # seconds before and after a break searched for edge.ads requests
@@ -26,7 +32,7 @@ AROUND = 180       # seconds before and after a break searched for edge.ads requ
 SAFE_ATTRIBUTES = ('X-TV-TWITCH-AD-ROLL-TYPE', 'X-TV-TWITCH-AD-POD-LENGTH', 'X-TV-TWITCH-AD-POD-POSITION', 'DURATION',
                    'X-TV-TWITCH-AD-QUARTILE', 'X-TV-TWITCH-AD-AF-ICR-MEDIA-DURATION', 'X-TV-TWITCH-AD-AD-FORMAT',
                    'PLANNED-DURATION', 'X-TTV-MAF-AD-DECISION', 'X-TTV-MAF-AD-FALLBACK-FORMATS', 'X-TTV-MAF-AD-PRIMARY-POD',
-                   'X-TTV-MAF-AD-SDA-SEQUENCE-LENGTH')
+                   'X-TTV-MAF-AD-SDA-SEQUENCE-LENGTH', 'X-TV-TWITCH-AD-POD-FILLED-DURATION')
 
 
 def load(directory, name):
@@ -68,7 +74,13 @@ def parse(text):
             pending.update(duration=duration, title=title)
         elif line.startswith('#EXT-X-DATERANGE:'):
             cls = attribute(line, 'CLASS') or '-'
-            dateranges.append({'class': cls, **{k: attribute(line, k) for k in SAFE_ATTRIBUTES if attribute(line, k) is not None}})
+            d = {'class': cls, **{k: attribute(line, k) for k in SAFE_ATTRIBUTES if attribute(line, k) is not None}}
+            try:
+                # START-DATE as epoch seconds, for e2e/break_metrics.py only (never printed)
+                d['_start'] = datetime.datetime.fromisoformat(attribute(line, 'START-DATE').replace('Z', '+00:00')).timestamp()
+            except (AttributeError, ValueError):
+                pass
+            dateranges.append(d)
         elif line and not line.startswith('#') and 'title' in pending:
             segments.append({'title': pending['title'], 'duration': pending['duration'],
                              'discontinuity': pending['discontinuity'], 'map': pending.get('map', False)})
@@ -121,7 +133,7 @@ def overlap(spans, start, end, last):
 def session_report(directory):
     name = os.path.basename(directory)
     data = {n: load(directory, n) for n in ('server', 'delivered', 'serverTexts', 'csai', 'events', 'transitions',
-                                            'samples', 'workerLog', 'log', 'watches')}
+                                            'samples', 'workerLog', 'log', 'watches', 'metrics', 'player')}
     mode = next((r.get('mode') for r in data['log'] if r.get('note') == 'launched'), None)
     loads = sorted({r['load'] for r in data['samples']})
     report = {'session': name, 'mode': mode, 'watch': [], 'breaks': [], 'mafs': [], 'csai': [], 'notes': [], 'assignment': [], 'laterMasters': []}
@@ -158,6 +170,13 @@ def session_report(directory):
             main_urls = {url for url, m in owner.items() if m is first_master or m is None}
         is_main = lambda s: s['url'] in main_urls
         texts = [t for t in data['serverTexts'] if t['load'] == n]
+        metrics = [m for m in data['metrics'] if m['load'] == n]
+        player = [p for p in data['player'] if p['load'] == n]
+        purple = [e for e in data['events'] if e['load'] == n]
+        # token requests as Purple names the types (site@android: platform android)
+        token_requests = [[wall(s), a.get('playerType') + ('@' + a['tokenFlags']['platform'] if (a.get('tokenFlags') or {}).get('platform') not in (None, 'web') else '')]
+                  for s in data['server'] if s['load'] == n and s.get('gql') for a in s['gql']
+                  if a.get('operation') == 'PlaybackAccessToken' and a.get('playerType')]
 
         def text_of(poll):
             return next((t['text'] for t in texts if t['url'] == poll['url'] and abs(t['wall'] - poll['wall']) <= 20), None)
@@ -197,14 +216,20 @@ def session_report(directory):
                 marks = ad_marks(s['playlist'])
                 text = text_of(s)
                 parsed = parse(text) if text else None
-                polls.append({'t': round(wall(s) - start, 1), 'seq': s['playlist'].get('mediaSequence'),
+                stitched = [d for d in (parsed or {}).get('dateranges', []) if d['class'] == 'twitch-stitched-ad']
+                polls.append({'t': round(wall(s) - start, 1), 'wall': wall(s), '_stitched': stitched, 'seq': s['playlist'].get('mediaSequence'),
                               'segments': s['playlist']['segments'], 'kind': marks['kind'] if marks else 'NONE',
                               'roll': s['playlist'].get('rollTypes'),
                               'classes': [c for c in s['playlist'].get('dateranges') or [] if c not in LIVE_CLASSES],
                               'discontinuities': s['playlist'].get('discontinuities'), 'prefetch': s['playlist'].get('prefetch'),
                               'text': {k: parsed[k] for k in ('ads', 'adTitles', 'order', 'maps', 'adDurations')} if parsed else None,
-                              'stitched': [d for d in (parsed or {}).get('dateranges', []) if d['class'] == 'twitch-stitched-ad'],
-                              'maf': [d for d in (parsed or {}).get('dateranges', []) if d['class'] == 'twitch-maf-ad']})
+                              'stitched': [{k: v for k, v in d.items() if k != '_start'} for d in stitched],
+                              'maf': [{k: v for k, v in d.items() if k != '_start'} for d in (parsed or {}).get('dateranges', []) if d['class'] == 'twitch-maf-ad']})
+            detected = min((break_metrics.when(e) for e in purple if e.get('type') == 'adDetected' and start - 10 <= break_metrics.when(e) <= end), default=None)
+            story = break_metrics.server_story([{'wall': p['wall'], 'ads': (p['text'] or {}).get('ads'), 'order': (p['text'] or {}).get('order'),
+                                                 'stitched': p['_stitched']} for p in polls], start, end, detected)
+            for p in polls:
+                del p['_stitched'], p['wall']
             backups = [s for s in media if not is_main(s) and start - 10 <= wall(s) <= end + 10]
             to_player = [d for d in delivered if start - 5 <= wall(d) <= end + 5]
             # ad segments listed to the player: requested by it, and fetched from the network or answered by Purple (T-502)
@@ -254,6 +279,10 @@ def session_report(directory):
                 'page': {key: sorted({str(t['value']) for t in transitions if t['key'] == key and start - 10 <= wall(t) <= end + 60}
                                      | {str(value_at(transitions, key, start - 10))})
                          for key in ('videos', 'playingVideos', 'adUi')},
+                'playback': break_metrics.playback(metrics, player, start, end),
+                'server': story,
+                'purple': break_metrics.backups(purple, token_requests, start, end) if mode != 'record' else None,
+                'restarts': break_metrics.restarts(purple, player, start, end) if mode != 'record' else None,
             })
     return report
 
@@ -274,6 +303,7 @@ def print_report(r):
         print(f"    backups {b['backups']} tokens {b['tokens']} to player {b['toPlayer']}")
         print(f"    after the break: {b['after']}")
         print(f"    overlay {b['adOverlaySeconds']} s, not progressing {b['notProgressingSeconds']} s, events {b['purpleEvents']}, page {b['page']}")
+        print_measures(b)
         for p in b['polls']:
             text = p['text'] or {}
             print(f"     t={p['t']:>6} seq {p['seq']} segs {p['segments']} {p['kind']:<11} ads {text.get('ads')} {text.get('order', '')} "
@@ -283,6 +313,48 @@ def print_report(r):
             print(f"    purple x{n}: {line}")
     for c in r['csai']:
         print(f"  edge.ads {c['at']} {c['channel']} {c['path']} bp={c['bp']}")
+
+
+def print_measures(b):
+    """The e2e/break_metrics.py measures of one break."""
+    pb = b['playback']
+    print(f"    playback: playhead still {pb['stalledSeconds']} s of {pb['breakSeconds']} s, {pb['stalledAfterSeconds']} s in the 60 s after; "
+          f"loading {pb['loadingSeconds']} s, page hidden {pb['hiddenSeconds']} s, reloads {[r['at'] for r in pb['reloads']]}")
+    for f in pb['freezes']:
+        frames = f['frames'] or {}
+        print(f"      still {f['at']} for {f['seconds']} s ({f['how']}): {f['where']}, {f['ahead']} s ahead, next range {f['next']} s, "
+              f"{f['height']}p, readyState {f['readyState']}, networkState {f['networkState']}, buffered {f['ranges']}"
+              f"{' +' + str(f['moreRanges']) if f['moreRanges'] else ''}, frames {frames.get('total')} decoded {frames.get('dropped')} dropped "
+              f"{frames.get('corrupted')} corrupted, {f['framesDuring']} decoded while still{', media error ' + str(f['error']) if f['error'] else ''}"
+              f"{', page hidden' if f['hidden'] else ''}")
+    for w in pb['wedges']:
+        print(f"      picture frozen, playhead moving {w['at']} for {w['seconds']} s ({w['how']}): advanced {w['advanced']} s, "
+              f"{w['frames']} frames, {w['height']}p, {w['where']} {w['ahead']} s ahead")
+    if pb['pictures']:
+        print('      picture ' + ', '.join(f"{p['from']}p -> {p['to']}p {p['at']}" for p in pb['pictures']))
+    if pb['jumps']:
+        print('      jumps ' + ', '.join(f"{j['seconds']:+} s {j['at']}" for j in pb['jumps']))
+    if pb['pauses'] or pb['mediaErrors'] or pb['rates']:
+        print(f"      pauses {pb['pauses']}, media errors {pb['mediaErrors']}, rates {pb['rates']}")
+    print(f"      behind the seekable end {pb['behind']}, player latency {pb['latency']}")
+    print(f"      4 s after the end: {pb['afterBreak']}")
+    if b['kind'] == 'MAF':
+        return
+    sv = b['server']
+    print(f"    playlist: ad segments from {sv['adsFrom']}, newest segment live again {sv['liveAgain']} with {sv['adPollsAfterLive']} polls "
+          f"listing ad segments from then (held {sv['heldSeconds']} s), end {sv['pastDeclaredEnd']} s past the declared end and "
+          f"{sv['pastPodEnd']} s past the pod's, {sv['adsMarked']} of {sv['podLength']} pod ads marked at {sv['markedAt']}, "
+          f"Purple detected {sv['detected']} s after the first poll with ad segments")
+    if b.get('purple'):
+        pu = b['purple']
+        types = '; '.join(f"{k} {v['tries']} tries {v['ads']} ads {v['clean']} clean" + (f", first clean {v['firstClean']}" if v['firstClean'] else '')
+                          + (f", clean after ads {[(c['at'], c['session']) for c in v['cleanAfterAds']]}" if v['cleanAfterAds'] else '')
+                          + (f", {v['other']}" if v['other'] else '') for k, v in pu['types'].items())
+        print(f"    backups: {types}")
+        print(f"    every type with ads {pu['allAds']}; to the player {[(x['at'], x['playerType'], x['quality']) for x in pu['served']]}; "
+              f"blank segments {pu['blankSegments']}, replaced {pu['segmentsReplaced']}; tokens {pu['tokens']}")
+    for r in b.get('restarts') or []:
+        print(f"    restart {r['type']} {r['at']}: 3 s later {r['after3']}, 6 s later {r['after6']}")
 
 
 def totals(reports):
@@ -311,6 +383,20 @@ def totals(reports):
     loads = Counter(r['mode'] for r in reports for w in r['watch'])
     prerolls = Counter(r['mode'] for r in reports for b in r['breaks'] if 'PREROLL' in b['roll'] and b['startOffsetMinutes'] < 0.5)
     print(f'  loads {dict(loads)}, with a break in the main playlist within 30 s of the load (PREROLL) {dict(prerolls)}')
+    # e2e/break_metrics.py over the stitched breaks
+    for mode in sorted({r['mode'] for r in reports}):
+        stitched = [b for r in reports if r['mode'] == mode for b in r['breaks'] if b['kind'] != 'MAF']
+        if not stitched:
+            continue
+        pb = [b['playback'] for b in stitched]
+        still = Counter(f['where'] for p in pb for f in p['freezes'] if (f['seconds'] or 0) >= 3)
+        wedges = sum(1 for p in pb for w in p['wedges'] if (w['seconds'] or 0) >= 3)
+        held = [b['server']['heldSeconds'] for b in stitched if b['server']['heldSeconds'] is not None]
+        all_ads = sum(1 for b in stitched if b.get('purple') and b['purple']['allAds'])
+        print(f"  playback {mode}: {len(stitched)} stitched breaks, playhead still {sum(p['stalledSeconds'] for p in pb):.1f} s of "
+              f"{sum(p['breakSeconds'] for p in pb):.1f} s in them and {sum(p['stalledAfterSeconds'] for p in pb):.1f} s in the 60 s after; "
+              f"still 3 s or more by where {dict(still)}; picture frozen with the playhead moving 3 s or more {wedges}; "
+              f"ad block held after the stream was live again {held} s; every backup type with ads at {all_ads} breaks")
     print(f"  twitch-assignment: {sum(sum(r['assignment']) for r in reports)} main polls in {sum(1 for r in reports for a in r['assignment'] if a)} loads")
     for r in reports:
         for m in r['laterMasters']:

@@ -19,10 +19,10 @@ export interface WorkerContext {
 // a poll or its token request), requestFailed, playlistClean (the first playlist of a break with no ad segment left) and
 // tokenFlags (the ad flags of the page's own access token) feed the page's diagnostic log
 export type PurpleEvent = {
-  type: "adDetected" | "backupUsed" | "segmentsReplaced" | "blankInserted" | "csaiBlocked" | "whitelisted" | "reloadRequested" | "playerReloaded" | "backupsPrewarmed" | "sequenceShifted" | "sequenceRestart" | "segmentRepeat" | "blankRestart" | "backupBehind" | "channelLoaded" | "adPassed" | "error" | "backupTried" | "requestFailed" | "playlistClean" | "tokenFlags";
+  type: "adDetected" | "backupUsed" | "segmentsReplaced" | "blankInserted" | "csaiBlocked" | "whitelisted" | "reloadRequested" | "playerReloaded" | "backupsPrewarmed" | "sequenceShifted" | "sequenceRestart" | "segmentRepeat" | "blankRestart" | "backupBehind" | "channelLoaded" | "adPassed" | "error" | "backupTried" | "requestFailed" | "playlistClean" | "tokenFlags" | "earlyRelease" | "backupReleased" | "earlyReload";
   channel: string;
   playerType?: string;
-  count?: number; // sequenceShifted: the shift added to the backup's MEDIA-SEQUENCE (F-23); sequenceRestart: how far the numbers went back (F-24); segmentRepeat: the live segments the player would have fetched again (F-28); blankRestart: the blank segments the player fetched in the break (F-37); adPassed: ad segments the player got, not counted before (F-31)
+  count?: number; // sequenceShifted: the shift added to the backup's MEDIA-SEQUENCE (F-23); sequenceRestart: how far the numbers went back (F-24); segmentRepeat: the live segments the player would have fetched again (F-28); blankRestart: the blank segments the player fetched in the break (F-37); adPassed: ad segments the player got, not counted before (F-31); earlyRelease, backupReleased: the held segments dropped (F-38)
   quality?: string; // backupUsed: quality of the backup variant (T-407)
   ok?: boolean; // playerReloaded: the page found the player and reloaded it (T-601)
   name?: string; // error: the exception's name, never its message (F-31)

@@ -4,7 +4,7 @@ Date: 2026-10-08. Task: T-502 (F-14).
 
 ## Brave's blank segment
 
-The reference is `resources/vaft-ublock-origin.js` in `brave/adblock-resources`, commit `60346357addf85035833f3731cb025b058f9600d` (2026-08-28), downloaded on 2026-10-08 to a scratch folder outside the repo.
+The reference is Brave's Twitch scriptlet in `brave/adblock-resources`, commit `60346357addf85035833f3731cb025b058f9600d` (2026-08-28), downloaded on 2026-10-08 to a scratch folder outside the repo.
 
 - `stripAdSegments` keeps the `#EXTINF` and URI lines of ad segments and puts each URI in `AdSegmentCache` with the time of the poll. Entries older than 120 s are pruned, and the cache holds at most 1000.
 - The worker's `fetch` hook answers a cached URI with `new Response(BLANK_MP4)` and never requests it from Twitch.

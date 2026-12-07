@@ -7,7 +7,7 @@ Purple Adblock is licensed under the Apache License 2.0 ([LICENSE](LICENSE), [NO
 | | |
 | --- | --- |
 | Original project | [pixeltris/TwitchAdSolutions](https://github.com/pixeltris/TwitchAdSolutions), by pixeltris (archived) |
-| Maintained fork | [ryanbr/TwitchAdSolutions](https://github.com/ryanbr/TwitchAdSolutions), by ryanbr: `vaft/vaft-ublock-origin.js` at commit `74f1248f22a61fcbb559882f93cb60ca25b414e8`. Brave ships the same script in [brave/adblock-resources](https://github.com/brave/adblock-resources) (`resources/vaft-ublock-origin.js`) |
+| Maintained fork | [ryanbr/TwitchAdSolutions](https://github.com/ryanbr/TwitchAdSolutions), by ryanbr: its uBlock Origin scriptlet at commit `74f1248f22a61fcbb559882f93cb60ca25b414e8`. Brave ships the same script in [brave/adblock-resources](https://github.com/brave/adblock-resources) as its Twitch scriptlet |
 | Code in Purple | `serviceWorker/src/modules/player/blank-segment.ts` (`BLANK_MP4`), `serviceWorker/src/page/player-reload.ts` (`findReactNode`, the player state lookup) |
 | Techniques in Purple | the backup access tokens by player type, the blank segment for ad segments, the player reload ([docs/research.md](docs/research.md)) |
 | License | MIT |

@@ -16,6 +16,8 @@ web-ext-artifacts/
 sim/target/
 sim/media/
 sim/page/ivs.js
+# TwitchNoSub's scripts, downloaded by L2-18 (e2e/scenarios/l2_18.py)
+sim/page/tns/
 
 # Quint (bun run model:verify): the log of the Apalache server it starts, written where it runs
 _apalache-out/

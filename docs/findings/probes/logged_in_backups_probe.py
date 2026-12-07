@@ -389,15 +389,22 @@ async def usher(args, out):
 # ad segments. The output file is midroll-<profile>-<channel>.jsonl; --tag adds a suffix (a second run on a channel).
 # since B-063: site and picture-by-picture also with platform android and ios
 MIDROLL_EXTRA = [('site', 'android'), ('picture-by-picture', 'android'), ('site', 'ios'), ('picture-by-picture', 'ios')]
+# T-845 (--more): the shapes other blockers ask since 2026-11-26 (site with platform ps4 and ps5; the channel home
+# page's and the creator dashboard's players), and some types asked without the page's Authorization (anon: a token
+# that names no viewer, as chardido/twizen-adblock asks its backups)
+MIDROLL_MORE = [('site', 'ps4'), ('site', 'ps5'), ('channel_home_live', 'web'), ('dashboard', 'web'),
+                ('site', 'web', 'anon'), ('picture-by-picture', 'web', 'anon'), ('autoplay', 'android', 'anon'), ('site', 'ps4', 'anon')]
 MIDROLL_SETUP = """(async (set) => {
   const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
   const HASH = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";
   const headers = Object.assign({}, window.__probeHeaders || {}, { "Client-ID": CLIENT_ID });
-  const one = async ([playerType, platform]) => {
+  const one = async ([playerType, platform, anon]) => {
     try {
       const body = { operationName: "PlaybackAccessToken", variables: { isLive: true, login: CHANNEL, isVod: false, vodID: "", playerType, platform },
                      extensions: { persistedQuery: { version: 1, sha256Hash: HASH } } };
-      const answer = await (await fetch("https://gql.twitch.tv/gql", { method: "POST", headers, body: JSON.stringify(body) })).json();
+      const sent = Object.assign({}, headers);
+      if (anon) for (const key of Object.keys(sent)) if (key.toLowerCase() === "authorization") delete sent[key];
+      const answer = await (await fetch("https://gql.twitch.tv/gql", { method: "POST", headers: sent, body: JSON.stringify(body) })).json();
       const access = answer && answer.data && answer.data.streamPlaybackAccessToken;
       if (!access || !access.value) return null;
       const url = "https://usher.ttvnw.net/api/v2/channel/hls/" + encodeURIComponent(CHANNEL) + ".m3u8?allow_source=true&fast_bread=true&p=" + Math.floor(Math.random() * 1e7) +
@@ -412,7 +419,7 @@ MIDROLL_SETUP = """(async (set) => {
       }
       const pick = variants.find((v) => v.name.endsWith("x480")) || variants[0];
       // a type asked with another platform than its own is <playerType>@<platform>
-      const label = platform === (playerType === "autoplay" ? "android" : "web") ? playerType : playerType + "@" + platform;
+      const label = (platform === (playerType === "autoplay" ? "android" : "web") ? playerType : playerType + "@" + platform) + (anon ? "~anon" : "");
       // T-843: whether the token names the viewer (asked logged in)
       let namesUser = null;
       try { const t = JSON.parse(access.value); namesUser = t.user_id != null && t.user_id !== ""; } catch (e) {}
@@ -424,15 +431,106 @@ MIDROLL_SETUP = """(async (set) => {
   return { tokens: got.length, authorization: !!headers.authorization, namesUser: got.filter((b) => b.namesUser).length };
 })(SET)"""
 
+# T-845 (--fresh): when the page's ad overlay shows, a fresh token for each of FRESH_TYPES every FRESH_EVERY_MS, for
+# FRESH_WAVES waves, each fresh playlist read every second FRESH_POLLS times: per read its ad and live segment counts
+# and the PROGRAM-DATE-TIME of each live segment, to see how long a new session lists live segments before its own
+# ad and whether fresh sessions in turn cover a break
+FRESH_TYPES = [('site', 'web'), ('popout', 'web'), ('autoplay', 'android'), ('site', 'ps4'),
+               ('autoplay', 'android', 'anon'), ('site', 'ps4', 'anon')]
+FRESH_WAVES, FRESH_EVERY_MS, FRESH_POLLS = 8, 6000, 10
+FRESH_JS = """(() => {
+  if (window.__probeFreshRun && !window.__probeFreshDone) return 0;
+  window.__probeFresh = window.__probeFresh || [];
+  window.__probeFreshDone = false;
+  const CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+  const HASH = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";
+  const headers = Object.assign({}, window.__probeHeaders || {}, { "Client-ID": CLIENT_ID });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const start = Date.now();
+  const parse = (text) => {
+    let ad = 0, live = 0, title = null, date = null;
+    const dates = [];
+    for (const line of text.split("\\n")) {
+      if (line.startsWith("#EXT-X-PROGRAM-DATE-TIME:")) date = Date.parse(line.slice(25));
+      else if (line.startsWith("#EXTINF")) title = (line.split(",")[1] || "").trim();
+      else if (line && !line.startsWith("#")) {
+        if (title === "live") { live++; if (date) dates.push(date); } else ad++;
+        title = null; date = null;
+      }
+    }
+    return { ad, live, stitched: /CLASS="twitch-stitched-ad"/.test(text), dates };
+  };
+  const uriFor = async ([playerType, platform, anon]) => {
+    const body = { operationName: "PlaybackAccessToken", variables: { isLive: true, login: CHANNEL, isVod: false, vodID: "", playerType, platform },
+                   extensions: { persistedQuery: { version: 1, sha256Hash: HASH } } };
+    const sent = Object.assign({}, headers);
+    if (anon) for (const key of Object.keys(sent)) if (key.toLowerCase() === "authorization") delete sent[key];
+    const answer = await (await fetch("https://gql.twitch.tv/gql", { method: "POST", headers: sent, body: JSON.stringify(body) })).json();
+    const access = answer && answer.data && answer.data.streamPlaybackAccessToken;
+    if (!access || !access.value) return null;
+    const url = "https://usher.ttvnw.net/api/v2/channel/hls/" + encodeURIComponent(CHANNEL) + ".m3u8?allow_source=true&fast_bread=true&p=" + Math.floor(Math.random() * 1e7) +
+      "&platform=web&player_backend=mediaplayer&playlist_include_framerate=true&reassignments_supported=true&supported_codecs=h264" +
+      "&transcode_mode=cbr_v1&sig=" + encodeURIComponent(access.signature) + "&token=" + encodeURIComponent(access.value);
+    const lines = (await (await fetch(url)).text()).split("\\n");
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) if (lines[i].startsWith("#EXT-X-STREAM-INF")) {
+      const name = (lines[i].match(/RESOLUTION=(\\d+x\\d+)/) || [])[1] || "?";
+      const uri = (lines[i + 1] || "").trim();
+      if (uri && !uri.startsWith("#")) variants.push({ name, uri });
+    }
+    const pick = variants.find((v) => v.name.endsWith("x480")) || variants[0];
+    return pick ? pick.uri : null;
+  };
+  const watch = async (type, wave) => {
+    const label = (type[1] === (type[0] === "autoplay" ? "android" : "web") ? type[0] : type[0] + "@" + type[1]) + (type[2] ? "~anon" : "");
+    const t0 = Date.now();
+    let uri = null;
+    try { uri = await uriFor(type); } catch (e) {}
+    if (!uri) { window.__probeFresh.push({ type: label, wave, at: t0 - start, wall: t0, error: "token" }); return; }
+    for (let i = 0; i < POLLS; i++) {
+      try {
+        const read = parse(await (await fetch(uri)).text());
+        window.__probeFresh.push(Object.assign({ type: label, wave, at: Date.now() - start, wall: Date.now(), sinceToken: Date.now() - t0 }, read));
+      } catch (e) {}
+      await sleep(1000);
+    }
+  };
+  window.__probeFreshRun = (async () => {
+    const tasks = [];
+    for (let wave = 0; wave < WAVES; wave++) {
+      for (const type of TYPES) tasks.push(watch(type, wave));
+      await sleep(EVERY);
+    }
+    await Promise.all(tasks);
+    window.__probeFreshDone = true;
+  })();
+  return 1;
+})()"""
+FRESH_TAKE = "(async () => (window.__probeFresh || []).splice(0))()"
+
+
+def fresh_js(name):
+    return (FRESH_JS.replace('CHANNEL', json.dumps(name)).replace('TYPES', json.dumps(FRESH_TYPES))
+            .replace('WAVES', str(FRESH_WAVES)).replace('EVERY', str(FRESH_EVERY_MS)).replace('POLLS', str(FRESH_POLLS)))
+
+
+async def take_fresh(browser, path, channel, number):
+    records = await read_async(browser, FRESH_TAKE) or []
+    if records:
+        with open(path, 'a', encoding='utf-8') as f:
+            for record in records:
+                f.write(json.dumps({'channel': channel, 'break': number, **record}) + '\n')
+
 
 async def midroll(args, out):
     browser = await firefox.Firefox.launch(build=None, preloads=[CAPTURE], profile=args.profile_dir)
     path = os.path.join(out, f'midroll-{args.profile}-{args.channels[0].strip("/")}{args.tag}.jsonl')
+    fresh_path = os.path.join(out, f'fresh-{args.profile}-{args.channels[0].strip("/")}{args.tag}.jsonl')
     try:
         name = args.channels[0].strip('/')
         await browser.navigate('https://www.twitch.tv/' + name)
         await asyncio.sleep(12)
-        types = TYPES + MIDROLL_EXTRA
+        types = TYPES + MIDROLL_EXTRA + (MIDROLL_MORE if args.more else [])
         setup = lambda which: read_async(browser, MIDROLL_SETUP.replace('CHANNEL', json.dumps(name)).replace('TYPES', json.dumps(types)).replace('SET', json.dumps(which)))
         print(json.dumps({'channel': name, 'old': await setup('old')}), flush=True)
         end = time.time() + args.minutes * 60
@@ -448,6 +546,8 @@ async def midroll(args, out):
                 await setup('old')
             if rnd['overlay'] and not in_break:
                 in_break, breaks = True, breaks + 1
+                if args.fresh:
+                    rnd['fresh'] = await read_async(browser, fresh_js(name))
                 rnd['newTokens'] = await setup('new')
                 print(json.dumps({'channel': name, 'breakStart': time.strftime('%H:%M:%S'), 'new': rnd['newTokens']}), flush=True)
             if in_break:
@@ -456,6 +556,8 @@ async def midroll(args, out):
                     in_break = False
                     await read_async(browser, "(async () => { window.__probeBackups = (window.__probeBackups || []).filter((b) => b.set !== 'new'); return 1; })()")
                     print(json.dumps({'channel': name, 'breakEnd': time.strftime('%H:%M:%S')}), flush=True)
+            if args.fresh:
+                await take_fresh(browser, fresh_path, name, breaks)
             rnd['inBreak'] = in_break
             with open(path, 'a', encoding='utf-8') as f:
                 f.write(json.dumps(rnd) + '\n')
@@ -472,6 +574,8 @@ def main():
     parser.add_argument('--profile', choices=['login', 'login-copy', 'temp'], default='login')
     parser.add_argument('--combos', action='store_true', help='backups: every type with platform web, android and ios, the page\'s headers only')
     parser.add_argument('--tag', default='', help='midroll: suffix of the output file')
+    parser.add_argument('--fresh', action='store_true', help='midroll: at each break fresh tokens in waves, each playlist read every second (FRESH_TYPES)')
+    parser.add_argument('--more', action='store_true', help='midroll: also MIDROLL_MORE (site with ps4 and ps5, channel_home_live, dashboard, some types without Authorization)')
     parser.add_argument('--minutes', type=float, default=40, help='midroll: how long to watch the channel')
     parser.add_argument('--directory', type=int, default=0, help='backups: also this many channels from the directory')
     parser.add_argument('--out', default=os.path.expanduser(f'~/purple-recordings/{datetime.date.today()}-t838'))

@@ -197,6 +197,8 @@
         at: Math.round(performance.now()),
         viaInjector: newTarget !== proxy,
         purpleCode: null,
+        // the file names its script imports with importScripts (another extension's worker patch, L2-18)
+        imports: [],
         size: null,
         tail: null,
         errors: [],
@@ -209,6 +211,7 @@
         const text = xhr.responseText;
         entry.size = text.length;
         entry.purpleCode = text.includes("Script running");
+        entry.imports = [...text.matchAll(/importScripts\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1].split("/").pop()).slice(0, 10);
         entry.tail = text.slice(-300);
         // fake breaks (soak.py --fake-breaks): their schedule goes in front of worker-logger.js, which reads it
         const fake = window.__e2eFakeBreaks ? "self.__e2eFakeBreaks = " + JSON.stringify(window.__e2eFakeBreaks) + ";\n" : "";

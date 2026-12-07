@@ -861,6 +861,37 @@ describe("the audio and the video buffered (avsync)", () => {
     expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
   });
 
+  // F-44, F-45 (T-851)
+  test("the page's decoder nudge and post-break wedge actions: restart lines with their reason; avsync after a pause and play or reload only", () => {
+    const { page } = playing(TS, 9, 9.25);
+    page.diagnostics.pageRecovery("decoderNudge", 2);
+    page.clock.advance(2000);
+    expect(avsync(page)).toEqual([]);
+    page.diagnostics.pageRecovery("wedge", 1);
+    page.diagnostics.pageRecovery("wedgeReload", 1);
+    page.clock.advance(2000);
+    expect(page.entries("restart").map((e) => [e.level, e.data])).toEqual([
+      ["warn", { why: "decoderNudge", count: 2 }],
+      ["warn", { why: "wedge", count: 1 }],
+      ["warn", { why: "wedgeReload", count: 1 }],
+    ]);
+    expect(avsync(page).map(([, data]: any) => data.moment)).toEqual(["restart"]);
+  });
+
+  // F-57, F-58 (T-858)
+  test("the page's plays of a player left paused: restart lines with their reason", () => {
+    const { page } = playing(TS, 9, 9.25);
+    page.diagnostics.pageRecovery("resumeReload", 1);
+    page.diagnostics.pageRecovery("resumeFocus", 1);
+    page.diagnostics.pageRecovery("resumeHidden", 1);
+    page.clock.advance(2000);
+    expect(page.entries("restart").map((e) => e.data)).toEqual([
+      { why: "resumeReload", count: 1 },
+      { why: "resumeFocus", count: 1 },
+      { why: "resumeHidden", count: 1 },
+    ]);
+  });
+
   test("every 5 min while it is over 0.5 s; not once it is back under", () => {
     const { page, video, buffers } = playing();
     page.diagnostics.purpleRestart();

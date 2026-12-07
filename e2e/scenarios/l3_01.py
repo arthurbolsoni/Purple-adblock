@@ -1,7 +1,10 @@
 """L3-01: open a live channel picked from the directory, by direct load and by client-side navigation.
 
 For each way in: every player worker was created through Purple's injector and runs Purple's code
-(boot message seen); video playing; no player error (docs/tests.md, level 3).
+(boot message seen); video playing; no player error (docs/tests.md, level 3). A preroll at the load is waited out
+(common.wait_break_over) before the video is read: at a preroll where every backup type has ads Purple gives the player
+blank segments (F-14), so there is no picture until it ends; the check records the break and whether the video played
+during it.
 """
 import json
 
@@ -15,6 +18,7 @@ TITLE = 'live channel from the directory, direct load and client-side navigation
 MODES = ('extension', 'userscript')
 
 SAMPLE = 3  # seconds between the two reads that show currentTime advancing
+AFTER_BREAK = 15  # seconds for the player to play once a break at the load is over
 
 
 async def run(session):
@@ -49,6 +53,11 @@ async def run(session):
 
 async def player_checks(session, way, channel):
     tab = session.tab
+    during = await lib.read(tab, common.SETTLED)
+    preroll = await common.wait_break_over(session)
+    preroll['playingAtStart'] = during == 'playing'
+    if preroll['adPlaylists']:
+        preroll['playingAfter'] = await lib.wait_for(tab, common.SETTLED, timeout=AFTER_BREAK)
     first = await lib.page_state(tab)
     await tab.sleep(SAMPLE)
     state = await lib.page_state(tab)
@@ -63,7 +72,7 @@ async def player_checks(session, way, channel):
         common.worker_check(way, state),
         Check(f'{way}: video playing',
               video.get('readyState', 0) >= 3 and not video.get('paused', True) and advanced >= SAMPLE / 2,
-              {'video': video, 'advanced': advanced, 'adOverlay': state['adOverlay'], 'workerLog': log, 'media': state['media'], 'playlists': state['playlists']}),
+              {'video': video, 'advanced': advanced, 'preroll': preroll, 'adOverlay': state['adOverlay'], 'workerLog': log, 'media': state['media'], 'playlists': state['playlists']}),
         Check(f'{way}: no player error', not state['playerError'] and not video.get('error'),
               {'overlay': state['playerError'], 'mediaError': video.get('error'), 'workerLog': log}),
     ]

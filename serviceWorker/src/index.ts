@@ -6,11 +6,20 @@ import { runGqlRequest } from "./page/gql-bridge";
 import { installXhrHook } from "./page/xhr-hook";
 import { installBufferRemovalWidening } from "./page/buffer-removal";
 import { installGapJump } from "./page/gap-jump";
-import { pausePlayTwitchPlayer, reloadTwitchPlayer } from "./page/player-reload";
+import { createPlayerVideo, pausePlayTwitchPlayer, reloadTwitchPlayer, twitchPlayerState } from "./page/player-reload";
 import { installStuckRestart } from "./page/stuck-restart";
+import { installDecoderNudge } from "./page/decoder-nudge";
+import { installPostBreakWedge } from "./page/post-break-wedge";
+import { createDriftCatchUp } from "./page/drift-catch-up";
+import { isVodAdRequest } from "./page/vod-ads";
+import { installAdOverlayHiding } from "./page/ad-overlays";
+import { maskAsNative } from "./page/mask-native";
+import { createMuteRestore } from "./page/mute-restore";
+import { createPlayResume } from "./page/play-resume";
+import { buildsOn, guardWorker } from "./page/worker-guard";
 import { WorkerRegistry } from "./page/worker-registry";
 import { AdState } from "./page/ad-state";
-import { Diagnostics } from "./page/diagnostics";
+import { Diagnostics, WHITELIST_MS } from "./page/diagnostics";
 
 declare global {
   var request: any;
@@ -34,13 +43,96 @@ let jumpBufferGaps = true;
 // F-36: the page's player that holds media ahead and does not play it is paused and played (default off: not seen
 // ending a frozen load yet, T-841)
 let restartStuckPlayer = false;
+// F-44 to F-48 (T-851, T-852), the reference script's page recoveries and blocks (default on, so the userscript does
+// them too): a stopped decoder nudged around a break, a player without frames after a break paused and played then
+// reloaded, the catch-up at 1.1x after a move over a hole or a reload, ad requests answered on video on demand pages, ads
+// outside the player hidden
+let decoderNudge = true;
+let postBreakWedge = true;
+let driftCatchUp = true;
+let vodAdBlock = true;
+let hideAdOverlays = true;
+// F-51 (T-853): Purple's page hooks answer toString as native functions (default on, so the userscript does it too)
+let maskHooks = true;
+// F-55 (T-856): the sound back after Purple's reload when Twitch's player muted itself (default on, so the userscript
+// does it too); F-56 (T-857): window.Worker kept as Purple's against a later Twitch worker hook (default on)
+let restoreMuteAfterReload = true;
+let workerGuard = true;
+// F-57, F-58 (T-858): the player played again after Purple's reload and back in a visible tab, and when Twitch pauses
+// it in a hidden tab (default on, so the userscript does it too)
+let resumePausedPlayer = true;
+let backgroundResume = true;
+const masked = () => maskHooks;
 const csaiBlocked: Record<string, number> = {};
+let vodAdsBlocked = 0;
+// F-48: when a worker last said its channel is whitelisted (each poll): its ads outside the player stay
+let whitelistedAt = 0;
 
 (function () {
   // every worker created through the injector; on a direct channel load the player creates two
   const registry = new WorkerRegistry();
   // F-30 (T-605): the content script hears when the page starts and stops blocking an ad (the icon's badge)
-  const adState = new AdState<object>((blocking) => window.postMessage({ type: "adState", value: blocking }, "*"));
+  // F-44 to F-46: the page recoveries hear it too
+  const breakListeners: ((blocking: boolean) => void)[] = [];
+  const adState = new AdState<object>((blocking) => {
+    window.postMessage({ type: "adState", value: blocking }, "*");
+    for (const listener of breakListeners) {
+      try {
+        listener(blocking);
+      } catch {
+        // one recovery is not worth the others
+      }
+    }
+  });
+  // F-44 to F-48: the Twitch player's <video>
+  const playerVideo = createPlayerVideo(document);
+  // F-45: when Purple last reloaded the player
+  let lastReloadAt = 0;
+  // F-55 (T-856)
+  const pageStorage = (() => {
+    try {
+      return window.localStorage;
+    } catch {
+      return null;
+    }
+  })();
+  const muteRestore = createMuteRestore({ document, timers: window, storage: pageStorage, activated: () => (navigator as any).userActivation?.hasBeenActive !== false, playerState: () => twitchPlayerState() }, playerVideo, () => restoreMuteAfterReload, (how) => {
+    logger("Sound back on after the reload:", how);
+    recordEvent({ type: "muteRestored", count: 1, why: how, at: Date.now() });
+  });
+  // F-57, F-58 (T-858)
+  const playResume = createPlayResume({ document, timers: window, playerState: () => twitchPlayerState() }, playerVideo, () => resumePausedPlayer, () => backgroundResume, (why, outcome) => {
+    logger("Player played again:", why, outcome);
+    // a restart line only for a play that left the <video> playing
+    if (outcome === "played") diagnostics.pageRecovery(why === "reload" ? "resumeReload" : why === "focus" ? "resumeFocus" : "resumeHidden", 1);
+    recordEvent({ type: "playResumed", why, outcome, count: 1, at: Date.now() });
+  });
+  // E6, F-36, F-45: Purple's pause and play of the player; its pause is not the viewer's (F-57)
+  const ownPausePlay = () => {
+    playResume.ownPause();
+    return pausePlayTwitchPlayer();
+  };
+  // F-15, F-45, F-54: Purple's reload of the player, F-46's catch-up, F-55's sound and F-57's play after it
+  const reloadPlayer = () => {
+    try {
+      muteRestore.beforeReload();
+    } catch {
+      // the sound is not worth the reload
+    }
+    playResume.ownPause();
+    const ok = reloadTwitchPlayer();
+    if (ok) {
+      lastReloadAt = Date.now();
+      drift.afterReload();
+      playResume.afterReload();
+    }
+    return ok;
+  };
+  // F-46 (T-851)
+  const drift = createDriftCatchUp(window, playerVideo, () => driftCatchUp, (behind) =>
+    recordEvent({ type: "driftCatchUp", count: Number.isFinite(behind) ? Math.round(behind) : 0, at: Date.now() }),
+  );
+  breakListeners.push((blocking) => drift.breakState(blocking));
   // F-31 (T-606): the diagnostic log's entries, for the content script (with `diagnostics` off nothing is posted)
   const diagnostics = new Diagnostics({ window, document, post: (entries) => window.postMessage({ type: "purpleDiag", entries }, "*") });
   // F-31: what another script replaced before Purple's hooks below
@@ -58,6 +150,8 @@ const csaiBlocked: Record<string, number> = {};
     }
   };
 
+  // F-56: the Worker the page had when Purple ran (its own, or another script's that Purple builds on)
+  const pageWorker = window.Worker;
   class WorkerInjector extends Worker {
     private injected = false;
     private started = false;
@@ -119,7 +213,19 @@ const csaiBlocked: Record<string, number> = {};
       super.terminate();
     }
   }
-  window.Worker = WorkerInjector;
+  window.Worker = maskAsNative(WorkerInjector, "Worker", masked);
+  // F-56 (T-857): a later assignment of window.Worker is judged (worker-guard.ts)
+  guardWorker(
+    window,
+    WorkerInjector,
+    pageWorker,
+    () => workerGuard,
+    (outcome) => {
+      logger("window.Worker assigned by another script:", outcome);
+      recordEvent({ type: "workerGuard", why: outcome, count: 1, at: Date.now() });
+    },
+    (fn, name) => maskAsNative(fn, name, masked),
+  );
 
   function integrity() {
     global.request = fetch;
@@ -134,10 +240,14 @@ const csaiBlocked: Record<string, number> = {};
       forcePopoutToken: () => forcePopoutToken,
       blockCsai: () => blockCsai,
       onCsaiBlocked,
+      blockAd: blockVodAd,
+      onAdBlocked: onVodAdBlocked,
       onCall: () => calls.fetch++,
     });
-    global.fetch = fetchHook;
-    installXhrHook(XMLHttpRequest, () => blockCsai, onCsaiBlocked, () => calls.xhr++);
+    global.fetch = maskAsNative(fetchHook, "fetch", masked);
+    installXhrHook(XMLHttpRequest, () => blockCsai, onCsaiBlocked, () => calls.xhr++, { block: blockVodAd, onBlocked: onVodAdBlocked });
+    maskAsNative(XMLHttpRequest.prototype.open, "open", masked);
+    maskAsNative(XMLHttpRequest.prototype.send, "send", masked);
     // F-31: at each load, whether another script has replaced Purple's hooks since. T-838: twitch.tv wraps fetch and
     // XHR open after Purple and calls through to its hooks (Firefox 161, 2026-11-27): a hook replaced counts as kept
     // when calls reached it since the last check (the load before)
@@ -162,8 +272,23 @@ const csaiBlocked: Record<string, number> = {};
       const fetchReached = reached("fetch");
       const xhrReached = reached("xhr");
       const xhrKept = XMLHttpRequest.prototype.open === xhrOpen || xhrReached || xhrCallsThrough();
-      return { worker: window.Worker === WorkerInjector, fetch: window.fetch === fetchHook || fetchReached, xhr: xhrKept };
+      return { worker: buildsOn(window.Worker, WorkerInjector), fetch: window.fetch === fetchHook || fetchReached, xhr: xhrKept };
     });
+  }
+
+  // F-47 (T-852): an ad request from a video on demand page (the path read at each request: Twitch is a single page app)
+  function blockVodAd(url: string) {
+    return vodAdBlock && isVodAdRequest(url, window.location?.pathname ?? "");
+  }
+
+  function onVodAdBlocked(url: string) {
+    vodAdsBlocked++;
+    let host = "";
+    try {
+      host = new URL(url).hostname;
+    } catch {}
+    logger("VOD ad request blocked:", host, vodAdsBlocked);
+    recordEvent({ type: "vodAdBlocked", count: vodAdsBlocked, at: Date.now() });
   }
 
   // T-301: blocked requests counted per break type (`bp`: preroll, midroll)
@@ -183,6 +308,7 @@ const csaiBlocked: Record<string, number> = {};
   function onWorkerMessage(worker: WorkerInjector, event: MessageEvent) {
     switch (event?.data?.type) {
       case "purpleEvent": {
+        if (event.data.event?.type === "whitelisted") whitelistedAt = Date.now();
         recordEvent(event.data.event);
         diagnostics.workerEvent(worker, event.data.event);
         break;
@@ -209,6 +335,7 @@ const csaiBlocked: Record<string, number> = {};
       }
       case "pause": {
         diagnostics.purpleRestart();
+        playResume.ownPause();
         worker.sendFromPurple({ funcName: "pause", args: undefined, id: worker.playerId });
         break;
       }
@@ -220,7 +347,7 @@ const csaiBlocked: Record<string, number> = {};
       // T-601 (F-15): reload of the player at the end of a break; the worker pauses and plays if it was not done
       case "reload": {
         diagnostics.purpleRestart();
-        worker.sendFromPurple({ funcName: "reloadResult", value: { ok: reloadTwitchPlayer() } });
+        worker.sendFromPurple({ funcName: "reloadResult", value: { ok: reloadPlayer() } });
         break;
       }
     }
@@ -251,17 +378,49 @@ const csaiBlocked: Record<string, number> = {};
   // kept by the registry and sent to the workers when they are created
   declareEventWindow();
   integrity();
-  installBufferRemovalWidening(window, () => widenBufferRemovals);
-  installGapJump({ document, timers: window }, () => jumpBufferGaps, (seconds, video) => diagnostics.gapJumped(seconds, video));
+  if (installBufferRemovalWidening(window, () => widenBufferRemovals)) {
+    maskAsNative(window.MediaSource?.prototype?.addSourceBuffer, "addSourceBuffer", masked);
+    maskAsNative(window.SourceBuffer?.prototype?.remove, "remove", masked);
+  }
+  installGapJump({ document, timers: window }, () => jumpBufferGaps, (seconds, video) => {
+    diagnostics.gapJumped(seconds, video);
+    // F-46: the catch-up after a move over a hole, outside a break (the reference script's buffer-gap seek outside a
+    // break)
+    if (video === playerVideo()) setTimeout(() => drift.start(video), 0);
+  });
+  // F-44 (T-851)
+  const nudge = installDecoderNudge({ timers: window }, playerVideo, () => decoderNudge, (from, to) => {
+    diagnostics.pageRecovery("decoderNudge", to - from);
+    recordEvent({ type: "decoderNudge", count: Math.round(to - from), at: Date.now() });
+  });
+  if (nudge) breakListeners.push((blocking) => nudge.breakState(blocking));
+  // F-45 (T-851)
+  const wedge = installPostBreakWedge(
+    { document, timers: window, offline: () => navigator.onLine === false },
+    playerVideo,
+    () => postBreakWedge,
+    { pausePlay: () => ownPausePlay(), reload: () => reloadPlayer(), lastReloadAt: () => lastReloadAt },
+    (action) => {
+      diagnostics.pageRecovery(action === "reload" ? "wedgeReload" : "wedge", 1);
+      recordEvent({ type: action === "reload" ? "wedgeReload" : "wedge", count: 1, at: Date.now() });
+    },
+  );
+  if (wedge) breakListeners.push((blocking) => wedge.breakState(blocking));
+  // F-48 (T-852)
+  installAdOverlayHiding({ document, timers: window }, playerVideo, () => hideAdOverlays && Date.now() - whitelistedAt > WHITELIST_MS, (found) => {
+    logger("Ad outside the player hidden:", found.sda, found.videos.length);
+    recordEvent({ type: "adOverlayHidden", count: found.sda + found.videos.length, at: Date.now() });
+  });
   installStuckRestart(
     { document, timers: window },
     () => restartStuckPlayer,
-    () => pausePlayTwitchPlayer(),
+    () => ownPausePlay(),
     (seconds, ahead) => {
       diagnostics.stuckRestarted(seconds, ahead);
       recordEvent({ type: "stuckRestart", count: Math.round(seconds), at: Date.now() });
     },
   );
+  playResume.install();
   diagnostics.install();
 
   function declareEventWindow() {
@@ -274,6 +433,17 @@ const csaiBlocked: Record<string, number> = {};
         widenBufferRemovals = event.data.value?.widenBufferRemovals !== false;
         jumpBufferGaps = event.data.value?.jumpBufferGaps !== false;
         restartStuckPlayer = event.data.value?.restartStuckPlayer === true;
+        decoderNudge = event.data.value?.decoderNudge !== false;
+        postBreakWedge = event.data.value?.postBreakWedge !== false;
+        driftCatchUp = event.data.value?.driftCatchUp !== false;
+        vodAdBlock = event.data.value?.vodAdBlock !== false;
+        hideAdOverlays = event.data.value?.hideAdOverlays !== false;
+        maskHooks = event.data.value?.maskHooks !== false;
+        restoreMuteAfterReload = event.data.value?.restoreMuteAfterReload !== false;
+        workerGuard = event.data.value?.guardWorker !== false;
+        resumePausedPlayer = event.data.value?.resumePausedPlayer !== false;
+        backgroundResume = event.data.value?.backgroundResume !== false;
+        if (!driftCatchUp) drift.stop();
         if (debug && !window.__purple) window.__purple = { events: [] };
         // F-31: `diagnostics` (default on) and the whitelist, whose channels' ads are expected
         diagnostics.setSettings(event.data.value);

@@ -18,8 +18,15 @@ function answerEmpty(xhr: XMLHttpRequest, url: string) {
   }, 0);
 }
 
-// `onOpen` (T-838, F-31): each open that reaches the hook (the page's own wrapper of open may call through to it)
-export function installXhrHook(XHR: typeof XMLHttpRequest, blockCsai: () => boolean, onBlocked: (url: string) => void, onOpen?: () => void) {
+// `onOpen` (T-838, F-31): each open that reaches the hook (the page's own wrapper of open may call through to it).
+// `other` (F-47, T-852): other ad requests answered the same way (on a video on demand page, page/vod-ads.ts)
+export function installXhrHook(
+  XHR: typeof XMLHttpRequest,
+  blockCsai: () => boolean,
+  onBlocked: (url: string) => void,
+  onOpen?: () => void,
+  other?: { block(url: string): boolean; onBlocked(url: string): void },
+) {
   const urls = new WeakMap<XMLHttpRequest, string>();
   const open = XHR.prototype.open;
   const send = XHR.prototype.send;
@@ -40,6 +47,11 @@ export function installXhrHook(XHR: typeof XMLHttpRequest, blockCsai: () => bool
       if (url && isEdgeAds(url) && blockCsai()) {
         answerEmpty(this, url);
         onBlocked(url);
+        return;
+      }
+      if (url && other?.block(url)) {
+        answerEmpty(this, url);
+        other.onBlocked(url);
         return;
       }
     } catch {

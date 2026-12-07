@@ -27,6 +27,10 @@
 // in the stitched midroll of #114, and Purple goes from type to type (F-10, a new token for each).
 // With `backupAds` (soak.py --fake-backup-ads, T-838) every backup playlist inside a window has all its segments
 // titled as ads, like the page's: no backup is clean and none has a live segment for the merge, as in #113's breaks.
+// With `clean` (player types, soak.py --fake-backup-clean, T-854) the backups of those types stay as the server sent
+// them under `backupAds` (a media playlist's type is its master's: the token of the usher request that listed it).
+// With `fail` (player types, soak.py --fake-fail, T-855) every usher request whose token is of one of those types gets
+// a 404, inside a window or not: that type never has a master (a "fakeFail" entry the first time per type).
 (() => {
   const channel = new BroadcastChannel("purple-e2e");
   const id = Math.random().toString(36).slice(2, 8);
@@ -252,8 +256,35 @@
       if (sourSince.size > 2000) sourSince.clear();
       return new Response(sour ? lastAsAd(body) : body, { status: r.status, statusText: r.statusText, headers: r.headers });
     });
-  const fakeBreak = (url, r) => {
-    if (fake && fake.backupAds && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) {
+  // T-854, T-855: the player type of an usher request's token, and of the media playlists its master listed
+  const typeOfPlaylist = new Map();
+  const failed = new Set();
+  const tokenType = (input) => {
+    try {
+      const u = parse(input);
+      return u && u.host === "usher.ttvnw.net" ? JSON.parse(u.searchParams.get("token") || "null").player_type || null : null;
+    } catch (e) {
+      return null;
+    }
+  };
+  const noteTypes = (type, r) =>
+    r.clone().text().then(
+      (body) => {
+        for (const line of body.split("\n")) if (line.trim() && !line.startsWith("#")) typeOfPlaylist.set(short(line.trim()), type);
+        if (typeOfPlaylist.size > 5000) typeOfPlaylist.clear();
+      },
+      () => {},
+    );
+  const fakeBreak = (url, r, input) => {
+    const type = fake && (fake.fail || fake.clean) ? tokenType(input) : null;
+    if (type && fake.fail && fake.fail.includes(type)) {
+      if (!failed.has(type)) post({ kind: "fakeFail", playerType: type });
+      failed.add(type);
+      return Promise.resolve(new Response("", { status: 404, statusText: "Not Found" }));
+    }
+    if (type && fake.clean && r && r.ok) noteTypes(type, r);
+    const kept = fake && fake.clean && fake.clean.includes(typeOfPlaylist.get(url));
+    if (fake && fake.backupAds && !kept && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) {
       return r.text().then((body) => new Response(asAds(body), { status: r.status, statusText: r.statusText, headers: r.headers }));
     }
     if (fake && fake.sour && r && r.ok && url.includes("/v1/playlist/") && !playerUrls.has(url) && inFakeBreak()) return fakeSour(url, r);
@@ -278,7 +309,7 @@
       const call = ++calls;
       if (level === "player" && url.endsWith(".m3u8")) post({ kind: "fetchStart", level, url, call });
       return Promise.resolve(fn.apply(this, arguments))
-        .then((r) => (level === "network" ? fakeBreak(url, r) : r))
+        .then((r) => (level === "network" ? fakeBreak(url, r, input) : r))
         .then(
         (r) => {
           post({ kind: "fetch", level, url, status: r && r.status, call });

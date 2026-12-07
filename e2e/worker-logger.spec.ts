@@ -122,6 +122,35 @@ ${H}/live-2.ts
     expect(outside[BACKUP]).toBe(LIVE);
   });
 
+  // T-854, T-855: the player type of a backup comes from its usher request's token; `clean` types stay as the server
+  // sent them under backupAds, `fail` types get 404 for their usher request
+  const usher = (type: string) => `https://usher.ttvnw.net/api/v2/channel/hls/channel.m3u8?token=${encodeURIComponent(JSON.stringify({ player_type: type }))}&sig=x`;
+  const masterFor = (playlist: string) => `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n${playlist}\n`;
+  const typed = async (fake: object, type: string, playlist: string) => {
+    class Channel {
+      postMessage() {}
+    }
+    const scope: any = { fetch: async (url: string) => new Response(url.includes("usher") ? masterFor(playlist) : LIVE), addEventListener: () => {}, __e2eFakeBreaks: fake };
+    new Function("self", "BroadcastChannel", "console", SOURCE)(scope, Channel, { log() {}, warn() {}, error() {} });
+    const master = await scope.fetch(usher(type));
+    await master.text();
+    await Bun.sleep(5);
+    return { status: master.status, media: await (await scope.fetch(playlist)).text() };
+  };
+
+  test("clean: under backupAds a backup of a clean type as the server sent it, another type all ads", async () => {
+    const window = { start: Date.now() - 1000, every: 60, length: 30, backupAds: true, clean: ["autoplay"] };
+    expect((await typed(window, "autoplay", BACKUP)).media).toBe(LIVE);
+    const site = await typed(window, "site", BACKUP);
+    expect(site.media.match(/^#EXTINF:.*$/gm)).toEqual(["#EXTINF:2.000,Amazon|e2e-fake-break", "#EXTINF:2.000,Amazon|e2e-fake-break"]);
+  });
+
+  test("fail: the usher request of a failing type answered 404, at any time; another type's untouched", async () => {
+    const outside = { start: Date.now() - 40_000, every: 60, length: 30, fail: ["embed"] };
+    expect((await typed(outside, "embed", BACKUP)).status).toBe(404);
+    expect((await typed(outside, "site", BACKUP)).status).toBe(200);
+  });
+
   // T-839: a backup comes clean for `sour` s after its first answer in the window, then with its last segment as an ad
   test("sour: a backup clean before `sour` s, its last segment an ad after", async () => {
     const clean = await run({ start: Date.now() - 1000, every: 60, length: 30, sour: 60 });

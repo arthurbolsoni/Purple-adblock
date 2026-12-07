@@ -1,7 +1,7 @@
 import type { WorkerContext } from "../../scope";
 import { GQL_URL } from "./page-gql";
 
-// Hash and platform variable as used by Brave's scriptlet (https://github.com/brave/adblock-resources/blob/master/resources/vaft-ublock-origin.js);
+// Hash and platform variable as used by Brave's Twitch scriptlet (https://github.com/brave/adblock-resources);
 // behavior reimplemented, no code copied (docs/research.md). The query is Purple 2.6.7's template with $platform.
 const PLAYBACK_ACCESS_TOKEN_HASH = "ed230aa1e33e07eebb8928504583da78a5173989fadfb1ac94be06a04f3cdbe9";
 const PLAYBACK_ACCESS_TOKEN_QUERY =
@@ -56,8 +56,8 @@ export class TwitchService {
     // F-31 (T-606): a request without an integrity token, and one that gives no token (with the HTTP status of the last
     // answer, 0 when none came), are told to the page's diagnostic log
     // `named` (F-35): the backup type the request is for in the diagnostic log, when it is not the playerType alone
-    // (site@android asks for site with platform android)
-    async playbackAccessToken(channelName: string, playerType: string, integrityToken: string, platform = "web", named = playerType): Promise<{ token: string; signature: string }> {
+    // (site@android asks for site with platform android). `anonymous` (F-41): without the page's Authorization header
+    async playbackAccessToken(channelName: string, playerType: string, integrityToken: string, platform = "web", named = playerType, anonymous = false): Promise<{ token: string; signature: string }> {
         if (!(integrityToken || this.scope.gqlHeaders?.["Client-Integrity"])) this.failed(channelName, "integrity", 0, named);
         const variables = { isLive: true, login: channelName, isVod: false, vodID: "", playerType, platform };
         const seen = { status: 0 };
@@ -66,10 +66,10 @@ export class TwitchService {
                 operationName: "PlaybackAccessToken",
                 variables,
                 extensions: { persistedQuery: { version: 1, sha256Hash: PLAYBACK_ACCESS_TOKEN_HASH } },
-            }, integrityToken, seen);
+            }, integrityToken, seen, anonymous);
             if (persisted) return persisted;
 
-            const full = await this.gql({ operationName: "PlaybackAccessToken_Template", query: PLAYBACK_ACCESS_TOKEN_QUERY, variables }, integrityToken, seen);
+            const full = await this.gql({ operationName: "PlaybackAccessToken_Template", query: PLAYBACK_ACCESS_TOKEN_QUERY, variables }, integrityToken, seen, anonymous);
             if (full) return full;
         } catch (e) {
             this.failed(channelName, "token", seen.status, named);
@@ -82,10 +82,12 @@ export class TwitchService {
     // the token from either answer shape: { data: { streamPlaybackAccessToken } } or { streamPlaybackAccessToken } (embed).
     // T-401 (F-05): with the headers of the page's GQL requests (device id, Authorization, client version and session)
     // `seen.status`: the answer's HTTP status (F-31)
-    private async gql(body: object, integrityToken: string, seen = { status: 0 }): Promise<{ token: string; signature: string } | null> {
+    // `anonymous` (F-41): the page's headers but Authorization
+    private async gql(body: object, integrityToken: string, seen = { status: 0 }, anonymous = false): Promise<{ token: string; signature: string } | null> {
         // T-402 (F-06): executed by the page when it offers its bridge, else by the worker
         const page = this.scope.gqlHeaders ?? {};
-        const headers = { ...page, "Host": "gql.twitch.tv", "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Client-Integrity": integrityToken || page["Client-Integrity"] || "" };
+        const headers: Record<string, string> = { ...page, "Host": "gql.twitch.tv", "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Client-Integrity": integrityToken || page["Client-Integrity"] || "" };
+        if (anonymous) for (const name of Object.keys(headers)) if (name.toLowerCase() === "authorization") delete headers[name];
         seen.status = 0;
         const response = this.scope.pageGql
             ? await this.scope.pageGql.request(JSON.stringify(body), headers)
