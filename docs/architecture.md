@@ -55,8 +55,10 @@ The userscript has no content script, popup or background script: `bundle.js` is
 | worker → page | `{ type: "adState", blocking }`, when its main playlist enters or leaves a break Purple blocks (F-30), with any setting | the page keeps which workers are blocking (`page/ad-state.ts`) and, when the page's state changes, sends `window.postMessage({ type: "adState", value })` |
 | page → content script → background | `{ type: "adState", value }`, then `runtime.sendMessage({ type: "adState", blocking })` | the background script sets or clears the badge on that tab's icon, unless the stored `adBadge` is false |
 | page → content script → background | `{ type: "purpleDiag", entries }`, then `runtime.sendMessage({ type: "diag", entries })` (F-31) | the background script stores the entries that pass its check, per channel, for 7 days |
+| worker → page | `{ type: "backupSessions", channel, sessions }`, when its backup sessions to keep change and every minute (F-60, with `keepBackupSessions`) | the page keeps the newest per channel (`page/kept-sessions.ts`) for the workers created later; with the extension it posts `{ type: "purpleKeptSessions", channel, sessions }`, which the content script checks and stores (`keptBackupSessions`); in the userscript it writes the tab's `sessionStorage` |
+| content script → page → worker | `{ type: "keptSessions", value }` at the load (F-60), then `{ funcName: "setKeptSessions", value }` | the page checks it and sends it to every registered worker (replayed to later ones); the worker adds the channel's sessions to its stream at the usher request |
 
-The last `setSettings`, `setIntegrity` and `setQuality` are replayed to a worker created later.
+The last `setSettings`, `setIntegrity`, `setQuality` and `setKeptSessions` are replayed to a worker created later.
 
 ## Target flow
 

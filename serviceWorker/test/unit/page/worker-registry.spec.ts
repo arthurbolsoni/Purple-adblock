@@ -61,4 +61,16 @@ describe("WorkerRegistry", () => {
 
     expect(b.posted).toEqual([{ funcName: "setIntegrity", value: "x" }]);
   });
+  // F-60: the kept sessions a worker told the page go to the workers created later, not back to the live ones
+  test("remember keeps a message for the workers added later without sending it to the live ones", () => {
+    const registry = new WorkerRegistry();
+    const live = fakeWorker();
+    registry.add(live);
+    registry.broadcast({ funcName: "setKeptSessions", value: 1 });
+    registry.remember({ funcName: "setKeptSessions", value: 2 });
+    expect(live.posted).toEqual([{ funcName: "setKeptSessions", value: 1 }]);
+    const later = fakeWorker();
+    registry.add(later);
+    expect(later.posted).toEqual([{ funcName: "setKeptSessions", value: 2 }]);
+  });
 });

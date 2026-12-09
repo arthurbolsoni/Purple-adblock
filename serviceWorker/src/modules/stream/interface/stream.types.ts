@@ -29,6 +29,11 @@ export class Server {
   type!: string;
   urlList!: StreamUrl[];
   sig!: boolean;
+  // F-60: when its master came (a kept session: when the page it came from had it)
+  createdAt: number = Date.now();
+  // F-60: a kept session not read yet; a new master for its type does not replace it (the extension's storage can answer
+  // after the usher request, when F-22's tokens are already asked)
+  keptUnread = false;
 
   // highest bandwidth; masters are not sorted by quality (the first variant of a captured backup master is 360p30)
   bestQuality = (): StreamUrl | undefined => this.urlList.reduce<StreamUrl | undefined>((best, x) => (!best || x.bandwidth > best.bandwidth ? x : best), undefined);

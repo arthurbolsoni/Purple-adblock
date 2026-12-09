@@ -52,6 +52,8 @@ pub struct Session {
     pub player_type: String,
     /// global segment that was the newest at its first media playlist poll
     pub first: Option<i64>,
+    /// B-068 (`tokensInBreak`): its usher request came inside the shared timeline's break, so it gets the breaks
+    pub in_break: bool,
 }
 
 pub struct Sim {
@@ -209,6 +211,21 @@ async fn handle(State(app): State<App>, request: Request) -> Response {
     response
 }
 
+// B-068 (`tokensInBreak`): whether the newest segment is inside one of the breaks counted from the earliest first poll
+// (`sharedBreaks`), the ad segments and the time a break holds after them (`holdMs`)
+fn in_shared_break(scenario: &Scenario, sim: &Sim, now: i64) -> bool {
+    let Some(earliest) = sim.sessions.iter().filter_map(|x| x.first).min() else {
+        return false;
+    };
+    let newest = playlist::newest(scenario, sim.epoch_ms, now);
+    let segment_ms = (scenario.segment_seconds * 1000.0) as i64;
+    scenario.breaks.iter().any(|b| {
+        let start = earliest + b.at as i64;
+        let end = start + b.segments as i64 + (b.hold_ms as i64 + segment_ms - 1) / segment_ms.max(1);
+        newest >= start && newest < end
+    })
+}
+
 fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry: &mut LogEntry) -> Response {
     let mut sim = app.sim.lock().unwrap();
     let Some(scenario) = sim.scenario.clone() else {
@@ -227,7 +244,8 @@ fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry:
         }
         let player_type = gql::player_type_of(t.query.get("token").map(String::as_str));
         let id = sim.sessions.len() as u64 + 1;
-        sim.sessions.push(Session { id, player_type: player_type.clone(), first: None });
+        let in_break = scenario.shared_breaks && scenario.tokens_in_break && in_shared_break(&scenario, &sim, now);
+        sim.sessions.push(Session { id, player_type: player_type.clone(), first: None, in_break });
         entry.session = Some(id);
         entry.player_type = Some(player_type);
         return respond(StatusCode::OK, M3U8, playlist::master(&scenario, id, now));
@@ -243,10 +261,13 @@ fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry:
         };
         let epoch = sim.epoch_ms;
         let newest = playlist::newest(&scenario, epoch, now);
+        // B-062 (`sharedBreaks`): every token's breaks count from the earliest first poll
+        let earliest = sim.sessions.iter().filter_map(|x| x.first).min();
         let Some(s) = sim.sessions.get_mut(id as usize - 1) else {
             return respond(StatusCode::NOT_FOUND, "text/plain", "no such session");
         };
         let first = *s.first.get_or_insert(newest);
+        let breaks_sooner = if scenario.shared_breaks { first - earliest.unwrap_or(first).min(first) } else { scenario.breaks_sooner_for(&s.player_type) };
         let lag = scenario.lag_for(&s.player_type) as i64;
         // the global segment the token's first playlist started at (`fromZero` numbers it 0 and starts there)
         let from_zero = scenario.from_zero_for(&s.player_type);
@@ -255,13 +276,13 @@ fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry:
             session: id,
             epoch_ms: epoch,
             first,
-            breaks: scenario.breaks_for(&s.player_type),
+            breaks: scenario.breaks_for(&s.player_type) || s.in_break,
             lag,
             ahead: scenario.ahead_for(&s.player_type, first_listed),
             from_zero,
             earlier_ms: scenario.earlier_for(&s.player_type),
             ahead_after_break: scenario.ahead_after_break_for(&s.player_type),
-            breaks_sooner: scenario.breaks_sooner_for(&s.player_type),
+            breaks_sooner,
         };
         entry.session = Some(id);
         entry.player_type = Some(s.player_type.clone());

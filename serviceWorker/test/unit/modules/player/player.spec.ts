@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import { ANDROID_BACKUP_TYPES, ANONYMOUS_AUTOPLAY, BACKUP_FETCH_TIMEOUT_MS, DEFAULT_BACKUP_PLAYER_TYPES, HOME_BACKUP_TYPES, PS4_SITE, Player } from "../../../../src/modules/player/player";
+import { ANDROID_BACKUP_TYPES, ANONYMOUS_AUTOPLAY, BACKUP_FETCH_TIMEOUT_MS, DEFAULT_BACKUP_PLAYER_TYPES, HOME_BACKUP_TYPES, Player } from "../../../../src/modules/player/player";
 import { tokenParams } from "../../../../src/modules/stream/backup-type";
 import { Stream } from "../../../../src/modules/stream/stream";
 import { StreamType } from "../../../../src/modules/stream/interface/stream.enum";
@@ -417,9 +417,9 @@ describe("Player.onFetch", () => {
 
     const out = await player.onFetch(ADS);
     // T-405: F-09 order, autoplay last (lowQualityFallback is on by default); F-35 (T-846): site@android before
-    // picture-by-picture, picture-by-picture@android after it; F-43: channel_home_live and dashboard after site; F-42:
-    // site@ps4 first, the break's roll not given
-    expect(requested).toEqual(["site@ps4", StreamType.SITE, "channel_home_live", "dashboard", StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, "site@android", StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
+    // picture-by-picture, picture-by-picture@android after it; F-43: channel_home_live and dashboard after site; no
+    // site@ps4 (T-862)
+    expect(requested).toEqual([StreamType.SITE, "channel_home_live", "dashboard", StreamType.POPOUT, StreamType.FRONTPAGE, StreamType.MOBILE_WEB, StreamType.EMBED, "site@android", StreamType.PICTURE, "picture-by-picture@android", StreamType.AUTOPLAY]);
     expect(out).toContain("https://seg.example/ad-100.ts");
     expect(player.freeStream).toBe(false);
   });
@@ -499,8 +499,7 @@ describe("default backup order", () => {
     expect(off.backupPlayerTypes()).toEqual([...DEFAULT_BACKUP_PLAYER_TYPES, StreamType.AUTOPLAY]);
   });
 
-  // F-42, F-43 (T-850): the reference script's site-PS4 at prerolls only, and channel_home_live and dashboard after
-  // site
+  // F-43 (T-850): channel_home_live and dashboard after site
   test("homeBackups (default on): channel_home_live and dashboard after site in the default list; a list of the setting as it is", () => {
     expect(HOME_BACKUP_TYPES).toEqual(["channel_home_live", "dashboard"]);
     expect(new Player(makeContext()).backupPlayerTypes().slice(0, 4)).toEqual([StreamType.SITE, "channel_home_live", "dashboard", StreamType.POPOUT]);
@@ -512,24 +511,20 @@ describe("default backup order", () => {
     expect(off.backupPlayerTypes()).not.toContain("dashboard");
   });
 
-  test("ps4PrerollBackup (default on): site@ps4 first at a preroll, a load and a break of unknown roll, not at a midroll; never pinned", async () => {
+  // T-862: F-42's site@ps4 is gone (the reference script removed site-PS4; it listed ad segments at every
+  // preroll Purple measured, logged in and out)
+  test("site@ps4 is not a backup type: no token asked for it at a preroll, at the load or at a midroll", async () => {
     const player = new Player(makeContext());
-    expect(PS4_SITE).toBe("site@ps4");
-    expect(player.backupPlayerTypes("preroll")[0]).toBe("site@ps4");
-    expect(player.backupPlayerTypes("load")[0]).toBe("site@ps4");
-    expect(player.backupPlayerTypes("midroll")).not.toContain("site@ps4");
+    player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", ps4PrerollBackup: true } as any);
     expect(player.backupPlayerTypes()).not.toContain("site@ps4");
-    const off = new Player(makeContext());
-    off.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", ps4PrerollBackup: false });
-    expect(off.backupPlayerTypes("preroll")).not.toContain("site@ps4");
-    // clean at a preroll: used, not pinned for the next break
     player.setChannel("channel");
-    player.currentStream().createStreamAccess = async () => {};
-    player.fetchm3u8ByStreamType = async (type) => (type === "site@ps4" ? { data: LIVE, dump: [LIVE], contaminated: false } : { data: null, dump: [ADS], contaminated: true });
+    const requested: string[] = [];
+    player.currentStream().createStreamAccess = async (type: string) => void requested.push(type);
+    player.prewarmAtLoad();
     const preroll = ADS.replace("#EXT-X-MEDIA-SEQUENCE", '#EXT-X-DATERANGE:ID="stitched-ad-9",CLASS="twitch-stitched-ad",START-DATE="2026-10-03T12:00:00.000Z",DURATION=2.000,X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"\n#EXT-X-MEDIA-SEQUENCE');
-    expect(await player.onFetch(preroll)).toBe(LIVE);
-    expect(player.backupPlayerTypes("preroll")[0]).toBe("site@ps4");
-    expect(player.backupPlayerTypes("midroll")[0]).toBe(StreamType.SITE);
+    await player.onFetch(preroll);
+    expect(requested.length).toBeGreaterThan(0);
+    expect(requested).not.toContain("site@ps4");
   });
 
   // F-41 (T-848): logged in, autoplay asked without Authorization gave live segments at 8 of 11 breaks (B-065)
@@ -545,6 +540,17 @@ describe("default backup order", () => {
     const noFallback = new Player({ ...makeContext(), gqlHeaders: { Authorization: "OAuth OAUTH" } } as any);
     noFallback.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", lowQualityFallback: false });
     expect(noFallback.backupPlayerTypes()).not.toContain("autoplay~anon");
+  });
+
+  // T-859: logged out, twitch.tv's PlaybackAccessToken request carries `Authorization: undefined` (1 of 30 GQL requests
+  // of a page load, 2026-12-07); the rest carry none
+  test("a page that is not logged in: an Authorization without an OAuth token (undefined, null, empty) is not a login", () => {
+    for (const value of ["undefined", "null", "", " ", "OAuth", "OAuth ", "OAuth undefined", "OAuth null", "Bearer undefined"]) {
+      const player = new Player({ ...makeContext(), gqlHeaders: { Authorization: value } } as any);
+      expect([value, player.backupPlayerTypes().includes("autoplay~anon")]).toEqual([value, false]);
+    }
+    const lower = new Player({ ...makeContext(), gqlHeaders: { authorization: "OAuth OAUTH" } } as any);
+    expect(lower.backupPlayerTypes()).toContain("autoplay~anon");
   });
 
   test("a list of the setting: site@android before its picture-by-picture, else after it, picture-by-picture@android after it; a list that names one of them keeps its place, once", () => {

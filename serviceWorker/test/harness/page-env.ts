@@ -118,6 +118,16 @@ export function createChrome(initial: Record<string, any> = {}, { manifest = {},
           for (const listener of changeListeners) listener(changes, "local");
           callback?.();
         },
+        remove(keys: string[] | string, callback?: () => void) {
+          const changes: Record<string, { oldValue?: any; newValue?: any }> = {};
+          for (const key of Array.isArray(keys) ? keys : [keys]) {
+            if (!(key in data)) continue;
+            changes[key] = { oldValue: data[key] };
+            delete data[key];
+          }
+          if (Object.keys(changes).length) for (const listener of changeListeners) listener(changes, "local");
+          callback?.();
+        },
       },
       onChanged: {
         addListener(listener: (typeof changeListeners)[number]) {

@@ -20,6 +20,11 @@ export class WorkerRegistry {
     this.workers.delete(worker);
   }
 
+  // kept for the workers created later only (F-60: the live ones already have what the message holds)
+  remember(message: WorkerMessage) {
+    this.last.set(message.funcName, message);
+  }
+
   broadcast(message: WorkerMessage) {
     this.last.set(message.funcName, message);
     for (const worker of this.workers) {

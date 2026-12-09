@@ -3,9 +3,13 @@
 extension, `debug` on, `reloadAfterAd` set in chrome.storage.local before the channel opens. When Purple handled a
 break (`adDetected`) that ended inside the run, the end asks the page for a reload (`reloadRequested`), the page finds
 Twitch's player state and runs setSrc (`playerReloaded` with `ok`), and the video plays afterwards with no player
-error. A load without a break, or with the break still on at the end, skips those checks. The seconds the video
-stood still around the reload go in the details (docs/findings).
+error. A load without a break, or with the break still on at the end, skips those checks. A break whose held ad block
+F-38 released (an `earlyRelease` event after its first ad) ends without a reload, as designed (F-38, the reference
+script's EarlyReleaseSkipReload): then no `reloadRequested` is checked instead. The seconds the video stood still around
+the reload, and the count of each Purple event, go in the details (docs/findings).
 """
+from collections import Counter
+
 import lib
 from scenarios import Check
 from scenarios import common
@@ -42,9 +46,11 @@ async def run(session):
     events = state['events'] or []
     ads = [e['at'] for e in events if e['type'] == 'adDetected']
     requested = [e['at'] for e in events if e['type'] == 'reloadRequested']
+    released = [e['at'] for e in events if e['type'] == 'earlyRelease' and ads and e['at'] > ads[0]]
     results = [{'at': e['at'], 'ok': e.get('ok')} for e in events if e['type'] == 'playerReloaded']
     detail = {'channel': channel, 'outcome': outcome, 'adDetected': len(ads), 'firstAd': ads[0] if ads else None, 'lastAd': ads[-1] if ads else None,
-              'reloadRequested': requested, 'playerReloaded': results, 'end': end,
+              'reloadRequested': requested, 'playerReloaded': results, 'earlyRelease': released, 'end': end,
+              'events': dict(Counter(e['type'] for e in events)),
               'stillSeconds': still_seconds(samples), 'samplesAroundReload': around(samples, requested)}
 
     checks = [
@@ -56,11 +62,14 @@ async def run(session):
     if not ads or end - ads[-1] < ENDED:
         checks.append(Check('a break handled by Purple ended during the run', True, detail, skipped=True))
         return checks
-    checks += [
-        Check('break end: the worker asked for a reload', len(requested) >= 1 and requested[0] > ads[0], detail),
-        Check('break end: the page found the player and reloaded it', bool(results) and all(r['ok'] for r in results), detail),
-        Check('break end: no ad overlay', not any(s['adOverlay'] for s in samples), detail),
-    ]
+    if released:
+        checks.append(Check('break end: released early by F-38, no reload asked', not requested, detail))
+    else:
+        checks += [
+            Check('break end: the worker asked for a reload', len(requested) >= 1 and requested[0] > ads[0], detail),
+            Check('break end: the page found the player and reloaded it', bool(results) and all(r['ok'] for r in results), detail),
+        ]
+    checks.append(Check('break end: no ad overlay', not any(s['adOverlay'] for s in samples), detail))
     return checks
 
 

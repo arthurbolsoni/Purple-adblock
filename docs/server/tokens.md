@@ -14,6 +14,8 @@ Observed on 2026-11-27 ([finding](../findings/2026-11-27-logged-in-backups.md#ty
 
 Observed on 2026-10-07 ([finding](../findings/2026-10-07-l3-server-observations.md#token-requests-per-player-type)): both hashes and the full query return a token for every F-09 player type; only the current hash and the full query honor `platform` (B-030). Purple sends the current hash with `platform` since T-403, and the full query (with `$platform`) when the persisted query fails or returns no token.
 
+Observed on 2026-12-08 ([finding](../findings/2026-12-08-backup-sessions-across-reload.md)): a token asked while the page's playlist is in a stitched break is a new session with its own ad (logged out 0 of 442 clean), a kept token asked for a new master the same; a session's media playlist URL read on across the page's reload keeps what it had (B-068). On 2026-12-09 ([finding](../findings/2026-12-09-kept-backup-sessions.md)): the URLs answered for 95 minutes, a session's own preroll ran on its clock whether it was read or not, and a session left unread for 20 minutes or more often began a new preroll at its next read, none up to 10 minutes (B-071).
+
 ## Headers
 
 | Header | Purple 2.6.7 | Brave script (Reported) |
@@ -26,6 +28,11 @@ Observed on 2026-10-07 ([finding](../findings/2026-10-07-l3-server-observations.
 | `Client-Session-Id` | not sent | from page GQL requests |
 
 Which headers each `playerType` requires, and the error returned without them: unknown (Q-009).
+
+The page's own GQL requests on twitch.tv, not logged in (2026-12-07, Brave 156, one load of the directory and a
+channel, [finding](../findings/2026-12-07-full-round.md#the-pages-gql-authorization-when-not-logged-in)): 29 of 30
+carried no `Authorization`, one carried `Authorization: undefined`; in the logged-out soaks of that day the page's
+`PlaybackAccessToken` request carried the header. Logged in, the page sends `Authorization: OAuth <token>`.
 
 ## Responses
 

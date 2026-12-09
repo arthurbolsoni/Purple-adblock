@@ -97,7 +97,8 @@ describe("Player and Stream against the Quint model (T-010)", () => {
         return new Response(await new Promise<string>((resolve) => (asked = { url, answer: resolve })));
       };
       const player = new Player({ logger: () => {}, postMessage: (message: any) => posted.push(message.type), request } as any);
-      player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, androidBackups: false, holdBackupTokens: false } as any);
+      // F-40 and F-59 are not in the model: their extra masters and playlist reads are left out
+      player.setSettings({ whitelist: [], toggleProxy: false, proxyUrl: "", backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, androidBackups: false, holdBackupTokens: false, recheckHeldBackups: false } as any);
       player.setChannel("channel");
       const stream = player.currentStream();
       stream.setStreamAccess(master(1), StreamType.FRONTPAGE);

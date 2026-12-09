@@ -62,6 +62,10 @@ async def click(session, x=20, y=20):
         await session.tab.send(cdp_input.dispatch_mouse_event(type_=kind, x=x, y=y, button=cdp_input.MouseButton.LEFT, click_count=1))
 
 
+# one video sample: the <video>'s state, and buffer and latency from the IVS player's own readings (window.__player)
+VIDEO_SAMPLE = "(() => { const v = document.querySelector('video'), p = window.__player; return v && { readyState: v.readyState, currentTime: Math.round(v.currentTime * 10) / 10, paused: v.paused, muted: v.muted, buffer: p ? Math.round(p.getBufferDuration() * 10) / 10 : null, latency: p ? Math.round(p.getLiveLatency() * 10) / 10 : null, lowLatency: p ? p.isLiveLowLatency() : null } })()"
+
+
 async def watch(session, scenario, seconds, purple=True, extra='', at_start=None):
     """`at_start`: an async step run once the page is loaded, before the samples (a click, for instance)."""
     # L2_SETTINGS: JSON added to the settings the isolated page sends Purple, for instance {"pausePlayOnBreaks": false}
@@ -75,8 +79,7 @@ async def watch(session, scenario, seconds, purple=True, extra='', at_start=None
         samples = []
         for _ in range(seconds):
             await session.tab.sleep(1)
-            # buffer and latency: the IVS player's own readings (window.__player on the isolated page)
-            video = await lib.read(session.tab, "(() => { const v = document.querySelector('video'), p = window.__player; return v && { readyState: v.readyState, currentTime: Math.round(v.currentTime * 10) / 10, paused: v.paused, muted: v.muted, buffer: p ? Math.round(p.getBufferDuration() * 10) / 10 : null, latency: p ? Math.round(p.getLiveLatency() * 10) / 10 : null, lowLatency: p ? p.isLiveLowLatency() : null } })()")
+            video = await lib.read(session.tab, VIDEO_SAMPLE)
             samples.append(video or {})
         state = await lib.page_state(session.tab)
         page = await lib.read(session.tab, 'window.__l2 || null') or {}

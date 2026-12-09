@@ -9,7 +9,7 @@ import { createWorkerScope, type WorkerHarness } from "../harness/worker-scope";
 import { FakeTwitch, sigFor, tokenFor } from "../harness/fake-twitch";
 import { StreamType } from "../../src/modules/stream/interface/stream.enum";
 import { stripAdDateranges } from "../../src/modules/player/m3u8";
-import { PENDING_TOKENS_MS } from "../../src/modules/player/player";
+import { HELD_RECHECK_MAX, PENDING_TOKENS_MS } from "../../src/modules/player/player";
 import { scrubAdMarkup } from "../../src/modules/player/ad-markup";
 
 silenceConsole();
@@ -901,7 +901,8 @@ describe("pinned and contaminated backup types", () => {
 
   test("holdBackupTokens off: a type that returned ads is skipped for 5 s, with no new token, then tried again", async () => {
     setSystemTime(T0);
-    const worker = await breakWith({ popout: ads, frontpage: fixture("m3u8/backup-announced-break.m3u8") }, { holdBackupTokens: false }, midroll);
+    // F-59 off: with it the types left out are read again on their playlists (its own tests below)
+    const worker = await breakWith({ popout: ads, frontpage: fixture("m3u8/backup-announced-break.m3u8") }, { holdBackupTokens: false, recheckHeldBackups: false }, midroll);
     await poll(worker);
     await servers(worker, 3);
     expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
@@ -959,6 +960,104 @@ describe("pinned and contaminated backup types", () => {
     const kept = worker.player.currentStream().getStreamByStreamType("popout");
     expect(kept).toHaveLength(2);
     expect(kept[0]).toBe(first);
+  });
+
+  // F-59 (T-863): with every type left out by F-10, the full-quality backups this break found with ads are read again on
+  // the playlist they already have (no new token); one is served after two reads in a row without ads whose newest
+  // segment moved, and is then tried first
+  const advanced = clean
+    .replace("#EXT-X-MEDIA-SEQUENCE:3000", "#EXT-X-MEDIA-SEQUENCE:3001")
+    .replace(/#EXT-X-PROGRAM-DATE-TIME:2026-10-03T12:10:00.000Z\n#EXTINF:2.000,live\n\S+backup-3000.ts\n/, "")
+    .replace(/\n?$/, "\n#EXT-X-PROGRAM-DATE-TIME:2026-10-03T12:10:14.000Z\n#EXTINF:2.000,live\nhttps://edge.j.cloudfront.hls.ttvnw.net/v1/segment/backup-3007.ts\n");
+  const heldServed = (worker: Awaited<ReturnType<typeof breakWith>>) => worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === "heldBackupServed").map((m) => m.event.playerType);
+  const heldBreak = async (settings: Record<string, unknown>, popout: string[]) => {
+    setSystemTime(T0);
+    const worker = await breakWith({ popout: ads, frontpage: ads }, settings, midroll);
+    worker.twitch.mediaPlaylist(`${HOST}popout-chunked.m3u8`, ...popout);
+    await poll(worker); // tokens requested
+    await servers(worker, 3);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]); // both with ads
+    await servers(worker, 3);
+    return worker;
+  };
+
+  test.each([
+    ["default on", {}],
+    ["on", { recheckHeldBackups: true }],
+  ])("recheckHeldBackups %s: a held backup whose own ad ended is served after two reads without ads, with no new token, then tried first", async (_, settings) => {
+    expect(advanced).toContain("backup-3007.ts");
+    expect(advanced).not.toContain("backup-3000.ts");
+    const worker = await heldBreak(settings, [ads, clean, advanced]);
+    const tokens = worker.twitch.callsOf("gql").length;
+
+    setSystemTime(T0 + 2000); // both left out by F-10: read again on their playlists
+    const first = await poll(worker);
+    expect(first.media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
+    expect(first.text).not.toContain("backup-3006.ts"); // one read without ads is not enough
+    expect(heldServed(worker)).toEqual([]);
+
+    setSystemTime(T0 + 4000);
+    const second = await poll(worker);
+    expect(second.media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
+    expect(second.text).toContain("backup-3007.ts");
+    expect(second.text).not.toContain("adsquared");
+    expect(heldServed(worker)).toEqual(["popout"]);
+    await Bun.sleep(5);
+    expect(worker.twitch.callsOf("gql").length).toBe(tokens);
+
+    setSystemTime(T0 + 4500); // still inside F-10's 5 s, but served: tried first
+    const next = await poll(worker);
+    expect(next.media).toEqual(["chunked.m3u8", "popout-chunked.m3u8"]);
+    expect(next.text).toContain("backup-3007.ts");
+  });
+
+  test("recheckHeldBackups with holdBackupTokens on: the held token's backup is the one read again, served and read first", async () => {
+    const worker = await heldBreak({ holdBackupTokens: true, recheckHeldBackups: true }, [ads, clean, advanced]);
+    const first = worker.player.currentStream().getStreamByStreamType("popout")[0];
+    setSystemTime(T0 + 2000);
+    await poll(worker);
+    setSystemTime(T0 + 4000);
+    expect((await poll(worker)).text).toContain("backup-3007.ts");
+    expect(heldServed(worker)).toEqual(["popout"]);
+    expect(worker.player.currentStream().getStreamByStreamType("popout")[0]).toBe(first);
+    setSystemTime(T0 + 4500);
+    const next = await poll(worker);
+    expect(next.media).toEqual(["chunked.m3u8", "popout-chunked.m3u8"]);
+    expect(next.text).toContain("backup-3007.ts");
+  });
+
+  test("recheckHeldBackups: two reads without ads whose newest segment did not move serve nothing", async () => {
+    const worker = await heldBreak({ recheckHeldBackups: true }, [ads, clean, clean]);
+    setSystemTime(T0 + 2000);
+    await poll(worker);
+    setSystemTime(T0 + 4000);
+    const second = await poll(worker);
+    expect(second.text).not.toContain("backup-3006.ts");
+    expect(heldServed(worker)).toEqual([]);
+  });
+
+  test("recheckHeldBackups off: the types left out by F-10 are not read", async () => {
+    const worker = await heldBreak({ recheckHeldBackups: false }, [ads, clean, advanced]);
+    setSystemTime(T0 + 2000);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8"]);
+    setSystemTime(T0 + 4000);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8"]);
+    expect(heldServed(worker)).toEqual([]);
+    expect(worker.posted.some((m) => m.type === "purpleEvent" && m.event.type === "heldRecheck")).toBe(false);
+  });
+
+  test("recheckHeldBackups: a held backup whose playlist request fails is dropped; at most HELD_RECHECK_MAX are read per poll", async () => {
+    expect(HELD_RECHECK_MAX).toBe(4);
+    const worker = await heldBreak({ recheckHeldBackups: true }, [ads, clean, advanced]);
+    (worker.twitch as any).media.delete(`${HOST}frontpage-chunked.m3u8`); // its playlist now answers 404
+    const failed = () => worker.twitch.callsOf("unknown").filter((c) => c.url === `${HOST}frontpage-chunked.m3u8`).length;
+    setSystemTime(T0 + 2000);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8"]);
+    expect(failed()).toBe(1);
+    setSystemTime(T0 + 4000);
+    expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8"]);
+    expect(failed()).toBe(1);
+    expect(heldServed(worker)).toEqual(["popout"]);
   });
 });
 

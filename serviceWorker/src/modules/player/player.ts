@@ -5,7 +5,7 @@ import { Server, StreamUrl, type VariantTarget } from "../stream/interface/strea
 import { blankAds, mergeWithBackups, readSegments, resolveUri, stripAdDateranges } from "./m3u8";
 import { AdClass, detectAds, isCleanBackup, isStitchedMarker } from "./ad-detector";
 import { AdBreak } from "./ad-break";
-import { breakDetails, type Roll } from "./break-info";
+import { breakDetails } from "./break-info";
 import { liveMarkerOver, releaseHeldAds } from "./early-release";
 import { scrubAdMarkup } from "./ad-markup";
 import { FastAutoplay } from "./fast-autoplay";
@@ -13,6 +13,7 @@ import { EARLY_RELOAD_POLLS, EarlyReload, podLength } from "./early-reload";
 import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, sequenceShift, shiftSequence, type SequenceReference } from "./sequence";
 import { parseVariants } from "../stream/master";
 import { ANONYMOUS, tokenParams } from "../stream/backup-type";
+import { KeptSessions, newestDate } from "../stream/kept-sessions";
 import { eventsOn, type BackupOutcome, type PurpleEvent, type WorkerContext } from "../../scope";
 
 // F-09 (docs/feat.md). T-819: the types that give 720p first; picture-by-picture (360p only) after them, so a break
@@ -37,16 +38,26 @@ const ANDROID_SITE = `${StreamType.SITE}@android`;
 const ANDROID_PICTURE = `${StreamType.PICTURE}@android`;
 export const ANDROID_BACKUP_TYPES: string[] = [ANDROID_SITE, ANDROID_PICTURE];
 
-// F-42 (T-850): `site` asked with platform ps4, tried first at prerolls only (the reference script:
-// PrerollOnlyBackupPlayerTypes, from chardido/twizen-adblock, clean at prerolls on 41 of 41 channels, with ads within
-// seconds at midrolls)
-export const PS4_SITE = `${StreamType.SITE}@ps4`;
 // F-43 (T-850): the playerTypes of the channel home page's player and the creator dashboard's (the reference script,
 // from TTV-AB), after `site`
 export const HOME_BACKUP_TYPES: string[] = ["channel_home_live", "dashboard"];
 // F-41 (T-848): `autoplay` (android) asked without the viewer's Authorization; logged in, the one token that gave live
 // segments through most breaks of the afternoon of 2026-12-06 when asked before them (8 of 11, B-065)
 export const ANONYMOUS_AUTOPLAY = `${StreamType.AUTOPLAY}${ANONYMOUS}`;
+// F-59 (T-863): the held backups read again at one poll, and how long each read may take (the poll waits for them)
+export const HELD_RECHECK_MAX = 4;
+export const HELD_RECHECK_TIMEOUT_MS = 3000;
+// F-59: the 360p types; the others list the source quality
+const LOW_QUALITY_TYPES = new Set<string>([StreamType.AUTOPLAY, ANONYMOUS_AUTOPLAY, StreamType.PICTURE, ANDROID_PICTURE]);
+
+// T-859: an Authorization header value with a token after its scheme ("OAuth <token>"); twitch.tv sends "undefined"
+// when the page is not logged in
+const NO_TOKEN = new Set(["", "undefined", "null"]);
+export function isLogin(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const [, ...token] = value.trim().split(/\s+/);
+  return token.length > 0 && !NO_TOKEN.has(token.join(" ").toLowerCase());
+}
 
 // F-10: how long a type whose backup had ads (or announced its own break) is left out of the chain
 export const CONTAMINATED_MS = 5000;
@@ -80,6 +91,9 @@ export class Player {
   private playerVariants = new Map<string, { stream: Stream; variant: StreamUrl }>(); //variant URL (without query) of the player's masters
   private pinnedType: string | null = null; // F-10: type of the last clean backup delivered
   private contaminatedUntil = new Map<string, number>(); // F-10: type -> time (ms) until which it is skipped
+  // F-59 (T-863): per full-quality type, the first backup of this break whose playlist had ads: its server and variant,
+  // the newest segment number of its last read without ads (-1: none since its last read with ads), its last read (ms)
+  private heldBackups = new Map<string, { server: Server; variant: StreamUrl; cleanNumber: number; lookedAt: number }>();
   private blankUris = new Map<string, number>(); // F-14: ad URI -> time (ms) of the last poll that listed it
   private givingBlank = false; // F-37: the last playlist given lists ad segments answered blank
   private blankFetched = 0; // F-37: blank segments the player fetched since the last playlist without them
@@ -111,6 +125,9 @@ export class Player {
 
   // F-53 (T-854): autoplay first at the break after one only autoplay served
   private fastAutoplay = new FastAutoplay();
+  // F-60 (T-865): the backup sessions kept across a page reload; the newest PROGRAM-DATE-TIME of the page's last playlist
+  private kept = new KeptSessions();
+  private pageNewest: number | null = null;
   // F-54 (T-855): the player reloaded after polls with only blank segments; when Purple last asked a reload
   private earlyReload = new EarlyReload();
   private lastReloadAt = -Infinity;
@@ -131,13 +148,12 @@ export class Player {
   // F-19 (T-409): with prewarmBackups (default on since T-410), the page's picture-by-picture request, 3 to 14 s before
   // each stitched midroll (B-044), brings a token and master for the backup types, at most once every PREWARM_MS.
   // T-410: only the types with no stored master (none yet, or dropped when their backup failed or announced a break)
-  // `roll` (F-42): "load" for F-22's, else a midroll's (F-19)
-  prewarmBackups = (roll: Roll | "load" = "midroll") => {
+  prewarmBackups = () => {
     const stream = this.currentStream();
     if (this.setting?.prewarmBackups === false || !stream) return;
     const now = Date.now();
     if (now - this.lastPrewarm < PREWARM_MS) return;
-    const types = this.backupPlayerTypes(roll).filter((type) => !stream.getStreamByStreamType(type).length);
+    const types = this.backupPlayerTypes().filter((type) => !stream.getStreamByStreamType(type).length);
     if (!types.length) return;
     this.lastPrewarm = now;
     for (const type of types) stream.createStreamAccess(type, this.integrityToken, tokenParams(type).platform);
@@ -147,7 +163,7 @@ export class Player {
   // F-22 (T-812): with prewarmAtLoad (default on), the page's usher request for a channel brings the same prewarm,
   // for midrolls announced in the first seconds of a load
   prewarmAtLoad = () => {
-    if (this.setting?.prewarmAtLoad !== false) this.prewarmBackups("load");
+    if (this.setting?.prewarmAtLoad !== false) this.prewarmBackups();
   };
 
   // F-15: a reload the page could not do (no player found) falls back to pause/play (E6)
@@ -234,6 +250,7 @@ export class Player {
       this.afterBlank(given, restarted);
       if (given.adsLeft) this.notePassedAds(given.adsLeft.text, url, given.adsLeft.indexes);
       this.noteClean(given);
+      this.reportKept();
       return this.forPlayer(given.text);
     })();
     this.polling = turn.catch(() => {});
@@ -326,6 +343,8 @@ export class Player {
   private async playlistFor(text: string, url: string): Promise<Given> {
     // no stream stored for the channel yet (media playlist before the usher)
     if (!this.currentStream()) return { ...fromPage(text), adsLeft: { text } };
+    // F-60: the stream clock a kept session's first read is compared with
+    this.pageNewest = newestDate(text) ?? this.pageNewest;
     if (this.isWhitelist()) {
       this.emit({ type: "whitelisted" });
       this.setBlocking(false);
@@ -368,6 +387,7 @@ export class Player {
       this.sequenceShifts.clear();
       // F-38: the break is over
       this.releaseMark = 0;
+      this.heldBackups.clear();
       this.backupMarks = new WeakMap();
       this.fastAutoplay.breakOver();
       this.earlyReload.breakOver();
@@ -391,9 +411,8 @@ export class Player {
     // and one type after another took 0.44 s each, B-056)
     let behind: { type: string; variant?: StreamUrl; text: string; source: string } | null = null;
     const target = this.variantTarget(url);
-    // F-42: site@ps4 at prerolls only (a playlist without a roll: unknown, it is tried)
     // F-53: with fastAutoplayFirst (default on, with lowQualityFallback), autoplay first after a break only it served
-    const ordered = this.fastAutoplay.order(this.backupPlayerTypes(breakDetails(text).roll ?? "load"), this.setting?.fastAutoplayFirst !== false && this.setting?.lowQualityFallback !== false);
+    const ordered = this.fastAutoplay.order(this.backupPlayerTypes(), this.setting?.fastAutoplayFirst !== false && this.setting?.lowQualityFallback !== false);
     const types = ordered.filter((type) => (this.contaminatedUntil.get(type) ?? 0) <= Date.now());
     // a type skipped by F-10 had ads in this break
     for (const type of ordered) if (!types.includes(type)) this.fastAutoplay.hadAds(type);
@@ -407,11 +426,14 @@ export class Player {
       if (stream) await stream.waitForPending(types.filter((type) => !stream.getStreamByStreamType(type).length), PENDING_TOKENS_MS);
     }
     const rounds = this.setting?.parallelBackupFetch === false ? types.map((type) => [type]) : [types.slice(0, 1), types.slice(1)];
+    // F-59: the types whose playlist was asked at this poll
+    const read: string[] = [];
     for (const round of rounds) {
       const backups = await Promise.all(round.map((type) => this.fetchm3u8ByStreamType(type, target)));
       round.forEach((type, i) => this.noteBackup(type, backups[i], dump));
       for (const [i, type] of round.entries()) {
         const backup = backups[i];
+        if (backup.dump.length || backup.status != null) read.push(type);
         if (!backup.data) {
           // F-31: why this type gave no backup
           this.tried(type, backup.contaminated ? "ads" : backup.status != null ? "status" : "noMaster", backup.status);
@@ -432,6 +454,19 @@ export class Player {
       }
     }
     if (behind) return this.useBackup(behind.type, behind.variant, behind.text, behind.source);
+    // F-59 (T-863): no type gave a clean backup: the held backups of the types not read at this poll
+    const held = await this.recheckHeld(read);
+    if (held) {
+      const source = withoutQuery(held.variant.url);
+      const aligned = this.alignSequence(held.text, held.variant, text);
+      if (!this.listsNothingNew(aligned, source)) {
+        this.emit({ type: "heldBackupServed", playerType: held.type });
+        this.tried(held.type, "clean");
+        return this.useBackup(held.type, held.variant, aligned, source);
+      }
+      this.emit({ type: "backupBehind", playerType: held.type });
+      this.tried(held.type, "behind");
+    }
 
     if (dump?.length) {
       this.freeStreamChanged(true);
@@ -498,6 +533,81 @@ export class Player {
   // break loses the ad's DATERANGE lines, which the page's ad UI starts from
   private adMarkers = (text: string) => (this.setting?.stripAdMarkers === false ? text : stripAdDateranges(text));
 
+  // F-59 (T-863): with recheckHeldBackups (default on), when no type gave a clean backup at a poll, the held backups of
+  // the types not read at it are read again on the playlist they already have: no token request, so no new viewer
+  // session for Twitch to give its own ad. HELD_RECHECK_MAX at most, at once, HELD_RECHECK_TIMEOUT_MS each; one with a
+  // read without ads first, then the one read longest ago. A backup is served after two reads in a row without ads
+  // (F-38's release counts) whose newest segment moved, so a cached answer cannot select it; a failed read drops it.
+  // Served, its type is no longer left out by F-10 and its server is its type's first, so the next polls read it first
+  // (F-10 pins it). The reference script's held-session recheck, reimplemented
+  private async recheckHeld(read: string[]): Promise<{ type: string; variant: StreamUrl; text: string } | null> {
+    if (this.setting?.recheckHeldBackups === false || !this.heldBackups.size) return null;
+    const candidates = [...this.heldBackups]
+      .filter(([type]) => !read.includes(type))
+      .sort(([, a], [, b]) => Number(b.cleanNumber >= 0) - Number(a.cleanNumber >= 0) || a.lookedAt - b.lookedAt)
+      .slice(0, HELD_RECHECK_MAX);
+    if (!candidates.length) return null;
+    const looks = await Promise.all(candidates.map(async ([type, held]) => ({ type, held, text: await this.readHeld(type, held.variant) })));
+    this.emit({ type: "heldRecheck", count: looks.length });
+    let selected: { type: string; server: Server; variant: StreamUrl; text: string } | null = null;
+    for (const { type, held, text } of looks) {
+      held.lookedAt = Date.now();
+      if (text == null) {
+        this.heldBackups.delete(type);
+        continue;
+      }
+      const usable = isCleanBackup(text) ? text : this.releaseBackup(type, held.server, text);
+      if (!usable) {
+        held.cleanNumber = -1;
+        continue;
+      }
+      const newest = newestNumber(text);
+      if (selected || newest == null) continue;
+      if (held.cleanNumber >= 0 && newest > held.cleanNumber) selected = { type, server: held.server, variant: held.variant, text: usable };
+      else held.cleanNumber = newest;
+    }
+    if (!selected) return null;
+    this.heldBackups.delete(selected.type);
+    this.contaminatedUntil.delete(selected.type);
+    // F-60: a held backup served is a session read without ads
+    this.kept.readClean(selected.type, selected.server, Date.now());
+    const stream = this.currentStream();
+    if (stream) {
+      stream.removeServer(selected.server);
+      stream.serverList.unshift(selected.server);
+    }
+    return selected;
+  }
+
+  // F-59: one held backup's playlist, null when its request fails or takes over HELD_RECHECK_TIMEOUT_MS
+  private async readHeld(type: string, variant: StreamUrl): Promise<string | null> {
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = abort ? setTimeout(() => abort.abort(), HELD_RECHECK_TIMEOUT_MS) : undefined;
+    try {
+      const response = await (abort ? this.scope.request(variant.url, { signal: abort.signal }) : this.scope.request(variant.url));
+      if (!response.ok) {
+        this.emit({ type: "requestFailed", what: "playlist", status: response.status, playerType: type });
+        return null;
+      }
+      return await response.text();
+    } catch (e) {
+      this.scope.logger(e);
+      this.emit({ type: "requestFailed", what: "playlist", status: 0, playerType: type });
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // F-59: a full-quality type's first backup of the break with ads is kept for recheckHeld; a later read of the same one
+  // with ads starts its count of reads without ads again
+  private noteHeld(type: string, server: Server, variant: StreamUrl) {
+    if (this.setting?.recheckHeldBackups === false || LOW_QUALITY_TYPES.has(type)) return;
+    const held = this.heldBackups.get(type);
+    if (!held) this.heldBackups.set(type, { server, variant, cleanNumber: -1, lookedAt: Date.now() });
+    else if (held.server === server) Object.assign(held, { variant, cleanNumber: -1, lookedAt: Date.now() });
+  }
+
   // F-09, F-10: what one type's answer leaves for the next polls: a new token when it gave no clean backup, the type
   // left out for CONTAMINATED_MS when its backups had ads; its playlists for the merge (E5).
   // F-40 (T-848): with holdBackupTokens (default on), the new token is added next to the type's first master instead of
@@ -527,8 +637,8 @@ export class Player {
 
   private useBackup(type: string, variant: StreamUrl | undefined, text: string, source: string): Given {
     // F-10: autoplay and picture-by-picture (360p) are never pinned (T-802: the next midroll started on the 360p master);
-    // F-41: autoplay~anon neither; F-42: site@ps4 neither (prerolls only)
-    if (type !== StreamType.AUTOPLAY && type !== StreamType.PICTURE && type !== ANONYMOUS_AUTOPLAY && type !== PS4_SITE) this.pinnedType = type;
+    // F-41: autoplay~anon neither
+    if (type !== StreamType.AUTOPLAY && type !== StreamType.PICTURE && type !== ANONYMOUS_AUTOPLAY) this.pinnedType = type;
     this.emit({ type: "backupUsed", playerType: type, quality: variant?.quality });
     this.fastAutoplay.servedType(type);
     this.earlyReload.fed();
@@ -569,7 +679,7 @@ export class Player {
   // F-35: the android types between them.
   // F-10: with pinBackupPlayerType (default on), the type of the last clean backup goes first.
   // `roll` (F-42): the break's; "load" for the tokens asked at a load (F-22), before any break is known
-  backupPlayerTypes(roll?: Roll | "load"): string[] {
+  backupPlayerTypes(): string[] {
     const custom = Array.isArray(this.setting?.backupPlayerTypes);
     const types = (this.setting?.backupPlayerTypes ?? DEFAULT_BACKUP_PLAYER_TYPES).filter((type) => type !== StreamType.AUTOPLAY && type !== ANONYMOUS_AUTOPLAY);
     // F-43 (T-850): with homeBackups (default on), channel_home_live and dashboard after site in the default list (a
@@ -584,9 +694,6 @@ export class Player {
       }
       if (!types.includes(ANDROID_PICTURE)) types.push(ANDROID_PICTURE);
     }
-    // F-42 (T-850): with ps4PrerollBackup (default on), site@ps4 first in the default list at a preroll, a load and a
-    // break of unknown roll
-    if (this.setting?.ps4PrerollBackup !== false && !custom && roll !== "midroll" && roll != null) types.unshift(PS4_SITE);
     const pinned = this.setting?.pinBackupPlayerType !== false && this.pinnedType && types.includes(this.pinnedType) ? this.pinnedType : null;
     const ordered = pinned ? [pinned, ...types.filter((type) => type !== pinned)] : types;
     if (this.setting?.lowQualityFallback === false) return ordered;
@@ -595,8 +702,9 @@ export class Player {
     return [...ordered, ...anonymous, StreamType.AUTOPLAY];
   }
 
-  // F-41: the page's GQL requests carry the viewer's Authorization (F-05)
-  private loggedIn = () => Object.entries(this.scope.gqlHeaders ?? {}).some(([name, value]) => name.toLowerCase() === "authorization" && !!value);
+  // F-41: the page's GQL requests carry the viewer's Authorization (F-05). Logged out, twitch.tv's PlaybackAccessToken
+  // request carries `Authorization: undefined` (T-859): only a value with a token after its scheme is a login
+  private loggedIn = () => Object.entries(this.scope.gqlHeaders ?? {}).some(([name, value]) => name.toLowerCase() === "authorization" && isLogin(value));
 
   // `status` (F-31): the HTTP status of the last playlist request that failed, 0 for a network error
   async fetchm3u8ByStreamType(accessType: StreamType | string, target: VariantTarget = { quality: this.quality }): Promise<{ data: string | null; dump: string[]; contaminated: boolean; variant?: StreamUrl; status?: number }> {
@@ -643,6 +751,14 @@ export class Player {
         }
       } catch (e) {
         this.scope.logger(e);
+        this.keptRead(accessType, server, null);
+        this.kept.readNotClean(accessType, server);
+        this.currentStream().removeServer(server);
+        continue;
+      }
+      // F-60: a kept session's first read; one whose newest segment is far behind the page's is dropped as a failed one
+      if (this.keptRead(accessType, server, text) === "stale") {
+        this.kept.readNotClean(accessType, server);
         this.currentStream().removeServer(server);
         continue;
       }
@@ -653,11 +769,14 @@ export class Player {
       if (released) {
         data = released;
         variant = streamUrl;
+        this.kept.readClean(accessType, server, Date.now());
         this.scope.logger("Stream Type: " + accessType + " - released");
         break;
       }
       if (!isCleanBackup(text)) {
         this.scope.logger("Stream Type: " + accessType + (this.isAds(text) ? " - Ads found" : " - Break announced"));
+        this.kept.readNotClean(accessType, server);
+        if (streamUrl) this.noteHeld(accessType, server, streamUrl);
         // F-40 (T-848): with holdBackupTokens (default on) the type's first master (its oldest token) stays through its
         // ads; the others go, as every one did before
         if (this.setting?.holdBackupTokens === false || server !== servers[0]) this.currentStream().removeServer(server);
@@ -666,6 +785,7 @@ export class Player {
       } else {
         data = text;
         variant = streamUrl;
+        this.kept.readClean(accessType, server, Date.now());
         this.scope.logger("Stream Type: " + accessType + " - Free Stream");
         break;
       }
@@ -673,6 +793,39 @@ export class Player {
     }
 
     return { data: data, dump: dump, contaminated, variant, status };
+  }
+
+  // F-60: a kept session's first read, told to the page (keptSessionRead)
+  private keptRead(type: string, server: Server, text: string | null) {
+    const read = this.kept.firstRead(server, text, this.pageNewest);
+    if (read) this.emit({ type: "keptSessionRead", playerType: type, kept: read === "fresh" ? (isCleanBackup(text ?? "") ? "clean" : "ads") : read });
+    return read;
+  }
+
+  // F-60 (T-865): with keepBackupSessions (default on), the page's kept sessions (KeptStore) arrive at the worker's
+  // start; the current channel's are added to its stream
+  setKeptSessions = (value: unknown) => {
+    if (this.setting?.keepBackupSessions === false) return;
+    this.kept.setStore(value, Date.now());
+    this.adoptKept();
+  };
+
+  // F-60: each kept session of the channel becomes its type's first server, before F-22's tokens at the load (which
+  // skip the types that have one)
+  private adoptKept() {
+    const stream = this.currentStream();
+    if (this.setting?.keepBackupSessions === false || !stream) return;
+    const count = this.kept.adopt(this.actualChannel, { list: stream.serverList, add: (server) => stream.serverList.unshift(server) }, Date.now());
+    if (count) this.emit({ type: "keptSessions", count });
+  }
+
+  // F-60: the sessions to keep (per type, the one read without ads last, else the oldest) go to the page when they change
+  // (and again every KEPT_REFRESH_MS)
+  private reportKept() {
+    const stream = this.currentStream();
+    if (this.setting?.keepBackupSessions === false || !stream) return;
+    const message = this.kept.report(this.actualChannel, stream.serverList, this.backupPlayerTypes(), Date.now());
+    if (message) this.scope.postMessage({ type: "backupSessions", ...message });
   }
 
   // F-08 (T-404): the page's usher request for the current channel, reused by its backups
@@ -819,7 +972,12 @@ export class Player {
   setChannel(channelName: string) {
     this.scope.logger(`Loading channel ${channelName}`);
     // F-30: another channel starts with no break
-    if (channelName !== this.actualChannel) this.setBlocking(false);
+    if (channelName !== this.actualChannel) {
+      this.setBlocking(false);
+      this.heldBackups.clear();
+      // F-60: the sessions told to the page are this channel's
+      this.kept.channelChanged();
+    }
     this.actualChannel = channelName;
     // F-31: the diagnostic log's load line
     this.emit({ type: "channelLoaded" });
@@ -829,6 +987,7 @@ export class Player {
       currentStream = new Stream(channelName, this.scope);
       this.streamList.push(currentStream);
     }
+    this.adoptKept();
   }
 }
 

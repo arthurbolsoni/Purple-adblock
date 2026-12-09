@@ -1,0 +1,14 @@
+{
+  "id": "L2-21",
+  "description": "A midroll of 12 segments on every token. The page's token (popout, F-12) gets it 15 segments after its first poll; every backup token is 8 segments into it at its own first poll (`breaksSooner` 23), so each backup Purple reads during the page's break lists ad segments for its first 4 segments and only live segments after them, while the page's break goes on 8 segments more. No backup is clean when first read; a backup token asked inside the break gets the same. Run with the backup types `site` and `embed` (F-59, T-863)",
+  "channel": "simchannel",
+  "variants": [
+    { "name": "720p30", "resolution": "1280x720", "bandwidth": 3000000, "codecs": "avc1.4D401F,mp4a.40.2", "live": "live-720p", "ad": "ad-720p" },
+    { "name": "360p30", "resolution": "640x360", "bandwidth": 800000, "codecs": "avc1.4D401E,mp4a.40.2", "live": "live-360p", "ad": "ad-360p" }
+  ],
+  "breaks": [{ "at": 15, "segments": 12, "roll": "MIDROLL", "title": "3935266624" }],
+  "playerTypes": {
+    "default": { "breaks": true, "breaksSooner": 23 },
+    "popout": { "breaks": true }
+  }
+}

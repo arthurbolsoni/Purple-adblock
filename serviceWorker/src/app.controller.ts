@@ -136,6 +136,12 @@ export class AppController {
     this.appService.setSettings(data?.value ?? {});
   }
 
+  // F-60 (T-865): the backup sessions the page kept, per channel (replayed to every worker at its start)
+  @Message("setKeptSessions")
+  async setKeptSessions(data: any) {
+    this.appService.setKeptSessions(data?.value);
+  }
+
   // T-601 (F-15): the page's answer to a reload request
   @Message("reloadResult")
   async reloadResult(data: any) {

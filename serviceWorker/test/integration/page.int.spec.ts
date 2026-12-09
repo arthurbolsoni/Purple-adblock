@@ -793,3 +793,43 @@ describe("diagnostic log", () => {
     await settle();
   });
 });
+
+// F-60 (T-865): the backup sessions kept across a reload, between the content script, the page and the workers
+describe("kept backup sessions", () => {
+  const NOW = Date.now();
+  const session = (type: string) => ({ type, at: NOW, variants: [{ quality: "480p", resolution: "852x480", codecs: "avc1.4D401F", bandwidth: 1, url: `https://video-weaver.example.hls.ttvnw.net/v1/playlist/${type}.m3u8` }] });
+
+  test("the content script's stored sessions reach every worker, checked", async () => {
+    window.postMessage({ type: "keptSessions", value: { channel_a: { at: NOW, sessions: [session("picture-by-picture"), { type: "site", at: NOW, variants: [{ url: "https://evil.example/a.m3u8" }] }] } } }, "*");
+    await Bun.sleep(5);
+    expect(main.posted).toContainEqual({ funcName: "setKeptSessions", value: { channel_a: { at: NOW, sessions: [session("picture-by-picture")] } } });
+  });
+
+  test("a worker's report goes to the content script (the extension spoke), and to the workers created later only", async () => {
+    window.postMessage({ type: "setSettings", value: { whitelist: [] } }, "*");
+    await Bun.sleep(5);
+    const message = nextWindowMessage("purpleKeptSessions");
+    const before = main.posted.length;
+    main.emit({ type: "backupSessions", channel: "channel_b", sessions: [session("popout")] });
+    expect(await message).toEqual({ type: "purpleKeptSessions", channel: "channel_b", sessions: [session("popout")] });
+    expect(main.posted.slice(before).filter((m: any) => m.funcName === "setKeptSessions")).toEqual([]);
+    const later = new (window as any).Worker(WORKER_URL);
+    later.postMessage(PLAYER_INIT);
+    const kept = later.posted.filter((m: any) => m.funcName === "setKeptSessions");
+    expect(Object.keys(kept.at(-1).value).sort()).toEqual(["channel_a", "channel_b"]);
+  });
+
+  test("with keepBackupSessions false a worker's report goes nowhere", async () => {
+    window.postMessage({ type: "setSettings", value: { whitelist: [], keepBackupSessions: false } }, "*");
+    await Bun.sleep(5);
+    let heard = false;
+    const listener = (event: any) => event.data?.type === "purpleKeptSessions" && (heard = true);
+    window.addEventListener("message", listener);
+    main.emit({ type: "backupSessions", channel: "channel_c", sessions: [session("popout")] });
+    await Bun.sleep(5);
+    window.removeEventListener("message", listener);
+    expect(heard).toBe(false);
+    window.postMessage({ type: "setSettings", value: { whitelist: [] } }, "*");
+    await Bun.sleep(5);
+  });
+});

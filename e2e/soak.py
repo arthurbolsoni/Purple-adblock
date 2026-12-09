@@ -5,7 +5,7 @@ does during them (docs/server/) and what Purple delivers to the player.
                        [--channel /name] [--avoid /a,/b] [--rotate MINUTES] [--out DIR] [--visible]
                        [--setting KEY=JSON ...] [--stop-after-breaks N] [--leave-after-breaks N] [--hop SECONDS]
                        [--all-playlists] [--browser chromium|firefox] [--moz-log MODULES]
-                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE] [--fake-sour SECONDS] [--fake-backup-ads [--fake-backup-clean TYPES]] [--fake-fail TYPES]] [--sound] [--audio] [--build DIR] [--profile DIR]
+                       [--fake-breaks EVERY:LENGTH [--pauses] [--fake-behind SHARE] [--fake-sour SECONDS] [--fake-backup-ads [--fake-backup-clean TYPES]] [--fake-fail TYPES] [--hide-in-breaks BEFORE:AFTER]] [--sound] [--audio] [--build DIR] [--profile DIR]
 
 One browser (Edge, or PURPLE_BROWSER) on a fresh temporary profile (deleted at the end). Every DRAIN seconds the recorder's arrays in the page
 (window.__e2e, and window.__purple.events with --debug) are emptied into JSONL files under
@@ -42,11 +42,16 @@ Errors go to the session log as notes as they come (T-829): the page player's er
 keeps its warnings, rebuffering and seeks), the <video>'s `error` event with its code and message, a SourceBuffer
 `error` event, an append or removal that throws and endOfStream with an error (mse.jsonl), and uncaught errors in the
 workers.
+
+--hide-in-breaks BEFORE:AFTER (T-864, Firefox, with --fake-breaks) puts another tab in front of the page from BEFORE s
+before each fake break window to AFTER s after it ends, so the page is hidden as when a viewer leaves the tab, and
+brings the page back in front otherwise. Each change is a note ('tab hidden', 'tab shown').
 """
 import argparse
 import asyncio
 import datetime
 import json
+import math
 import os
 import random
 import shutil
@@ -536,9 +541,44 @@ def types(text):
     return [t.strip() for t in text.split(',') if t.strip()] if text else None
 
 
+async def hide_in_breaks(session, recorder, spec):
+    """--hide-in-breaks: the page hidden around each fake break window of the page's schedule (window.__e2eFakeBreaks,
+    read again each second: a new load gets a new schedule)"""
+    before, after = (float(x) for x in spec.split(':'))
+    other, hidden = None, False
+    while True:
+        await asyncio.sleep(1)
+        try:
+            plan = await session.read('window.__e2eFakeBreaks || null')
+        except Exception:
+            continue
+        if not plan:
+            continue
+        since = (time.time() * 1000 - plan['start']) / 1000  # seconds since the first window started
+        want = False
+        if since >= -before:
+            into = since - math.floor((since + before) / plan['every']) * plan['every']
+            want = -before <= into < plan['length'] + after
+        if want == hidden:
+            continue
+        try:
+            if want and other is None:
+                other = (await session.send('browsingContext.create', {'type': 'tab', 'background': False}))['context']
+            elif want:
+                await session.send('browsingContext.activate', {'context': other})
+            else:
+                await session.send('browsingContext.activate', {'context': session.context})
+        except Exception as err:
+            recorder.note('tab change failed', error=str(err)[:300])
+            continue
+        hidden = want
+        recorder.note('tab hidden' if want else 'tab shown')
+
+
 async def soak(args, recorder, end):
     profile = tempfile.mkdtemp(prefix='purple-e2e-soak-')
     session = None
+    hider = None
     tried, load, failures = set(args.avoid.split(',')) if args.avoid else set(), 0, 0
     stitched_before, offline = 0, set()  # stitched breaks ended on earlier channels; channels left as offline
     try:
@@ -551,6 +591,8 @@ async def soak(args, recorder, end):
                                                    settings=forced or None, env=env, audio=args.audio, preloads=preloads,
                                                    profile=args.profile)
             media_log = None
+            if args.hide_in_breaks:
+                hider = asyncio.create_task(hide_in_breaks(session, recorder, args.hide_in_breaks))
         else:
             session = await lib.launch(args.mode, profile=profile, visible=args.visible, debug=args.debug)
             if args.fake_breaks:
@@ -624,6 +666,8 @@ async def soak(args, recorder, end):
                                        'end': stamp(), 'minutes': round(minutes, 1), 'breaks': watch.breaks, 'reason': ended})
         recorder.note('done')
     finally:
+        if hider:
+            hider.cancel()
         if session:
             await session.close()
         shutil.rmtree(profile, ignore_errors=True)
@@ -688,6 +732,8 @@ def main():
                     help='with --fake-backup-ads: the backups of these player types (comma-separated, e.g. autoplay) stay as the server sent them (T-854)')
     ap.add_argument('--fake-fail', metavar='TYPES',
                     help="with --fake-breaks: Purple's usher requests for tokens of these player types answered 404 at any time (T-855)")
+    ap.add_argument('--hide-in-breaks', metavar='BEFORE:AFTER',
+                    help='Firefox, with --fake-breaks: the page hidden (another tab in front) from BEFORE s before each window to AFTER s after it (T-864)')
     ap.add_argument('--sound', action='store_true',
                     help="after each load a key pressed in the page and the player unmuted (the output still silent, T-856)")
     ap.add_argument('--audio', action='store_true', help='Firefox: sound on (the runs are muted otherwise)')
@@ -699,6 +745,8 @@ def main():
         ap.error('--browser firefox runs in extension or record mode')
     if args.audio and args.browser != 'firefox':
         ap.error('--audio runs on --browser firefox (Chromium runs with --mute-audio)')
+    if args.hide_in_breaks and (not args.fake_breaks or args.browser != 'firefox'):
+        ap.error('--hide-in-breaks goes with --fake-breaks and --browser firefox')
     if (args.fake_backup_clean or args.fake_fail) and not args.fake_breaks:
         ap.error('--fake-backup-clean and --fake-fail go with --fake-breaks')
     sys.stdout.reconfigure(encoding='utf-8')

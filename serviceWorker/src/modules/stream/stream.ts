@@ -70,11 +70,12 @@ export class Stream {
     try {
       this.scope.logger("New Connection: ", playerType, streamDataAccess.token.includes('"hide_ads":true'));
       const m3u8Text = await this.twitchService.getM3U8(this.channelName, streamDataAccess, this.usherUrl, playerType);
-      // the new master replaces the playerType's previous server (F-40: but the first one, with keepFirst)
+      // the new master replaces the playerType's previous server (F-40: but the first one, with keepFirst; F-60: and a kept
+      // session not read yet)
       const previous = this.getStreamByStreamType(playerType);
       const before = this.serverList.length;
       this.setStreamAccess(m3u8Text, playerType);
-      if (this.serverList.length > before) previous.slice(keepFirst ? 1 : 0).forEach((server) => this.removeServer(server));
+      if (this.serverList.length > before) previous.slice(keepFirst ? 1 : 0).filter((server) => !server.keptUnread).forEach((server) => this.removeServer(server));
       else this.tried(playerType, "noMaster");
     } catch (e) {
       this.scope.logger(e);

@@ -36,10 +36,12 @@ export type Setting = {
   holdBackupTokens?: boolean;
   // F-41: autoplay~anon, autoplay asked without the viewer's Authorization, before autoplay when logged in (default on)
   anonymousAutoplay?: boolean;
-  // F-42: site@ps4 first at prerolls (default on)
-  ps4PrerollBackup?: boolean;
   // F-43: channel_home_live and dashboard after site (default on)
   homeBackups?: boolean;
+  // F-59: the backups this break found with ads read again when no type is clean, no new token (default on)
+  recheckHeldBackups?: boolean;
+  // F-60: the backup sessions read without ads kept across a page reload (default on)
+  keepBackupSessions?: boolean;
   // F-49: the client-side ad slot's DATERANGE (twitch-maf-ad) out of the playlist given to the player (default on)
   stripAdSlotMarkers?: boolean;
   // F-50: the ad's URLs and verifications emptied in the playlist given to the player (default on)

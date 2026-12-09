@@ -130,14 +130,41 @@ fn map_uri(t: &Timeline, v: &Variant, ad: bool) -> String {
 /// The media playlist a token's player gets at `now_ms`, and the segment URIs it lists (with their ad flag).
 pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now_ms: i64) -> (String, Vec<Listed>) {
     let seg = segment_ms(scenario);
-    let last = newest(scenario, t.epoch_ms, now_ms) - t.lag;
-    let first = if t.from_zero { (last - scenario.window as i64 + 1).max(t.first) } else { last - scenario.window as i64 + 1 };
-    // B-034: once a break is over (the newest segment past it), the playlist is live again over its whole window,
-    // the positions the ads took included: the broadcast went on under the break
+    let window = scenario.window as i64;
+    // the newest segment of the stream clock this token's playlists reach (B-048: `lag` behind)
+    let clock = newest(scenario, t.epoch_ms, now_ms) - t.lag;
+    let span = |b: &crate::scenario::Break| (t.origin() + b.at as i64, t.origin() + (b.at + b.segments) as i64);
+    // B-066, B-069: segments a break's playlist stays as it was at its last ad segment
+    let held = |b: &crate::scenario::Break| (b.hold_ms as i64 + seg - 1) / seg;
+    // B-069: a stitched break whose playlist is frozen now, and the segments it lists: from its first ad segment, growing
+    // with the clock to its last (`grow`, once the window lists only ad segments), then held (`holdMs`)
+    let frozen = if !t.breaks {
+        None
+    } else {
+        scenario.breaks.iter().filter(|b| b.kind == BreakKind::Ssai).find_map(|b| {
+            let (start, end) = span(b);
+            if clock >= end + held(b) {
+                None
+            } else if b.grow && clock - window + 1 >= start {
+                Some((start, clock.min(end - 1)))
+            } else if clock >= end {
+                Some((end - window, end - 1))
+            } else {
+                None
+            }
+        })
+    };
+    let (first, last) = match frozen {
+        Some(range) => range,
+        None if t.from_zero => ((clock - window + 1).max(t.first), clock),
+        None => (clock - window + 1, clock),
+    };
+    // B-034: once a break is over (the newest segment past it, and its hold), the playlist is live again over its
+    // whole window, the positions the ads took included: the broadcast went on under the break
     let over = |g: i64| {
         scenario.breaks.iter().any(|b| {
-            let (start, end) = (t.origin() + b.at as i64, t.origin() + (b.at + b.segments) as i64);
-            g >= start && g < end && last >= end
+            let (start, end) = span(b);
+            g >= start && g < end && clock >= end + held(b)
         })
     };
     let kinds: Vec<(i64, Kind, Option<usize>)> = (first..=last)
@@ -151,7 +178,7 @@ pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now
     out += &format!("#EXT-X-VERSION:{}\n", if v.fmp4 { 6 } else { 3 });
     out += "#EXT-X-TARGETDURATION:6\n";
     // B-054: the numbers move further ahead once each of the token's breaks is over
-    let ended = if t.breaks { scenario.breaks.iter().filter(|b| last >= t.origin() + (b.at + b.segments) as i64).count() as i64 } else { 0 };
+    let ended = if t.breaks { scenario.breaks.iter().filter(|b| clock >= span(b).1 + held(b)).count() as i64 } else { 0 };
     out += &format!("#EXT-X-MEDIA-SEQUENCE:{}\n", 1000 + first + t.ahead + t.ahead_after_break * ended);
     out += &format!("#EXT-X-TWITCH-LIVE-SEQUENCE:{}\n", 1000 + first);
     out += &format!("#EXT-X-TWITCH-ELAPSED-SECS:{:.3}\n", (first * seg) as f64 / 1000.0);
@@ -314,6 +341,8 @@ mod tests {
             player_types: Default::default(),
             gql: Default::default(),
             playlist_delay_ms: 0,
+            shared_breaks: false,
+            tokens_in_break: false,
         }
     }
 
@@ -325,11 +354,11 @@ mod tests {
     }
 
     fn preroll() -> Break {
-        Break { at: 0, segments: 4, kind: BreakKind::Ssai, roll: "PREROLL".into(), title: "Amazon|SIMAD".into() }
+        Break { at: 0, segments: 4, kind: BreakKind::Ssai, roll: "PREROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0 }
     }
 
     fn midroll() -> Break {
-        Break { at: 10, segments: 4, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into() }
+        Break { at: 10, segments: 4, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0 }
     }
 
     #[test]
@@ -408,7 +437,7 @@ mod tests {
 
     #[test]
     fn a_maf_break_marks_live_segments_with_twitch_maf_ad() {
-        let maf = Break { at: 1, segments: 30, kind: BreakKind::Maf, roll: "MIDROLL".into(), title: String::new() };
+        let maf = Break { at: 1, segments: 30, kind: BreakKind::Maf, roll: "MIDROLL".into(), title: String::new(), grow: false, hold_ms: 0 };
         let s = scenario(vec![maf], false);
         let (text, listed) = media(&s, &s.variants[0], &timeline(true), COUNTS, EPOCH + 103 * 2000);
         assert!(text.contains("CLASS=\"twitch-maf-ad\""));
@@ -535,5 +564,63 @@ mod tests {
         );
         assert_eq!(parse_segment_path("/v1/segment/7/720p30/other/1.ts", COUNTS), None);
         let _ = PlayerType::default();
+    }
+
+    fn pod(grow: bool, hold_ms: u64) -> Break {
+        Break { at: 10, segments: 20, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow, hold_ms }
+    }
+
+    fn sequence(text: &str) -> i64 {
+        text.lines().find_map(|l| l.strip_prefix("#EXT-X-MEDIA-SEQUENCE:")).unwrap().parse().unwrap()
+    }
+
+    fn uris(listed: &[Listed]) -> Vec<String> {
+        listed.iter().map(|l| l.uri.clone()).collect()
+    }
+
+    #[test]
+    fn a_growing_pod_slides_in_then_keeps_its_first_ad_segment_and_grows() {
+        // B-069: the ad segments enter at the end of the window; once it lists only ad segments, MEDIA-SEQUENCE stays
+        // at the first one and the playlist grows by one ad segment a segment's time
+        let s = scenario(vec![pod(true, 0)], false);
+        let t = timeline(true); // break: global 110..130
+        let (text, listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 113 * 2000);
+        assert_eq!((sequence(&text), listed.iter().filter(|l| l.ad).count(), listed.len()), (1108, 4, 6));
+        let (text, listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 115 * 2000);
+        assert_eq!((sequence(&text), listed.iter().filter(|l| l.ad).count(), listed.len()), (1110, 6, 6));
+        let (text, listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 120 * 2000);
+        assert_eq!((sequence(&text), listed.len()), (1110, 11));
+        assert!(listed.iter().all(|l| l.ad));
+        assert!(!text.contains("PREFETCH"));
+    }
+
+    #[test]
+    fn a_held_pod_lists_the_same_segments_until_its_hold_is_over_then_the_live_window_numbered_past_it() {
+        // B-066, B-069: after its last ad segment the playlist stays the same, no live segment behind, for holdMs;
+        // then the live window at the stream clock, its numbers past the break's end by the time held
+        let s = scenario(vec![pod(true, 6000)], false);
+        let t = timeline(true);
+        let (end, _) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 129 * 2000);
+        let (held, held_listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 132 * 2000 + 1500);
+        assert_eq!((sequence(&end), sequence(&held), held_listed.len()), (1110, 1110, 20));
+        assert_eq!(uris(&media(&s, &s.variants[0], &t, COUNTS, EPOCH + 129 * 2000).1), uris(&held_listed));
+        assert!(held_listed.iter().all(|l| l.ad));
+        let (after, listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 133 * 2000);
+        assert_eq!(sequence(&after), 1128);
+        assert!(listed.iter().all(|l| !l.ad));
+        assert!(!after.contains("stitched"));
+    }
+
+    #[test]
+    fn a_hold_without_growth_keeps_the_window_of_the_last_ad_segment() {
+        let s = scenario(vec![Break { segments: 4, ..pod(false, 4000) }], false); // break: global 110..114
+        let t = timeline(true);
+        let (at_end, at_end_listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 113 * 2000);
+        let (held, held_listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 115 * 2000);
+        assert_eq!((sequence(&at_end), sequence(&held)), (1108, 1108));
+        assert_eq!(uris(&at_end_listed), uris(&held_listed));
+        let (after, listed) = media(&s, &s.variants[0], &t, COUNTS, EPOCH + 116 * 2000);
+        assert_eq!(sequence(&after), 1111);
+        assert!(listed.iter().all(|l| !l.ad));
     }
 }

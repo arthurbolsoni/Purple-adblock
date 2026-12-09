@@ -1,0 +1,37 @@
+{
+  "id": "L2-24",
+  "description": "B-068 (T-865, F-60): a midroll on the shared timeline (`sharedBreaks`) 12 segments after the page's first poll, 30 segments long. The page's type (`site`) gets it; the other types get it only when their token is asked inside it (`tokensInBreak`), so the backup sessions of a page loaded before the break are clean through it and every token of a page loaded again inside it has the ad",
+  "channel": "simchannel",
+  "variants": [
+    {
+      "name": "720p30",
+      "resolution": "1280x720",
+      "bandwidth": 3000000,
+      "codecs": "avc1.4D401F,mp4a.40.2",
+      "live": "live-720p",
+      "ad": "ad-720p"
+    },
+    {
+      "name": "360p30",
+      "resolution": "640x360",
+      "bandwidth": 800000,
+      "codecs": "avc1.4D401E,mp4a.40.2",
+      "live": "live-360p",
+      "ad": "ad-360p"
+    }
+  ],
+  "sharedBreaks": true,
+  "tokensInBreak": true,
+  "breaks": [
+    {
+      "at": 12,
+      "segments": 30,
+      "roll": "MIDROLL",
+      "title": "Amazon|SIMMIDROLL"
+    }
+  ],
+  "playerTypes": {
+    "default": { "breaks": false },
+    "site": { "breaks": true }
+  }
+}

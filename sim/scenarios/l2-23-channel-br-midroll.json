@@ -1,0 +1,34 @@
+{
+  "id": "L2-23",
+  "description": "The midroll of /channel-br (B-069, T-864) on every token at once (`sharedBreaks`, B-062), 15 segments after the page's first poll: 85 ad segments that enter the window, then `MEDIA-SEQUENCE` stays at the first one while the playlist grows to the last, then the playlist stays the same for 57 s, then the live window numbered past the break's end by the time held. No backup is clean during the page's break and Purple gives blank segments (F-14)",
+  "channel": "simchannel",
+  "variants": [
+    {
+      "name": "720p30",
+      "resolution": "1280x720",
+      "bandwidth": 3000000,
+      "codecs": "avc1.4D401F,mp4a.40.2",
+      "live": "live-720p",
+      "ad": "ad-720p"
+    },
+    {
+      "name": "360p30",
+      "resolution": "640x360",
+      "bandwidth": 800000,
+      "codecs": "avc1.4D401E,mp4a.40.2",
+      "live": "live-360p",
+      "ad": "ad-360p"
+    }
+  ],
+  "sharedBreaks": true,
+  "breaks": [
+    {
+      "at": 15,
+      "segments": 85,
+      "roll": "MIDROLL",
+      "title": "Amazon|SIMMIDROLL",
+      "grow": true,
+      "holdMs": 57000
+    }
+  ]
+}

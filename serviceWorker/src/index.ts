@@ -20,6 +20,7 @@ import { buildsOn, guardWorker } from "./page/worker-guard";
 import { WorkerRegistry } from "./page/worker-registry";
 import { AdState } from "./page/ad-state";
 import { Diagnostics, WHITELIST_MS } from "./page/diagnostics";
+import { createKeptSessions } from "./page/kept-sessions";
 
 declare global {
   var request: any;
@@ -71,6 +72,20 @@ let whitelistedAt = 0;
 (function () {
   // every worker created through the injector; on a direct channel load the player creates two
   const registry = new WorkerRegistry();
+  // F-60 (T-865): the backup sessions kept across a reload (the userscript's from the page's sessionStorage)
+  const kept = createKeptSessions({
+    storage: (() => {
+      try {
+        return window.sessionStorage;
+      } catch {
+        return null;
+      }
+    })(),
+    post: (message) => window.postMessage(message, "*"),
+    broadcast: (store) => registry.broadcast({ funcName: "setKeptSessions", value: store }),
+    remember: (store) => registry.remember({ funcName: "setKeptSessions", value: store }),
+    now: () => Date.now(),
+  });
   // F-30 (T-605): the content script hears when the page starts and stops blocking an ad (the icon's badge)
   // F-44 to F-46: the page recoveries hear it too
   const breakListeners: ((blocking: boolean) => void)[] = [];
@@ -323,6 +338,11 @@ let whitelistedAt = 0;
         window.postMessage({ type: "getSettings", value: null });
         break;
       }
+      // F-60: the worker's backup sessions to keep, for the next page
+      case "backupSessions": {
+        kept.fromWorker(event.data.channel, event.data.sessions);
+        break;
+      }
       // T-402 (F-06): a GQL request run with the page's fetch from before Purple's hook, answered to that worker
       case "gqlRequest": {
         runGqlRequest(global.request, event.data).then((answer) => worker.sendFromPurple({ funcName: "gqlResponse", value: answer }));
@@ -426,7 +446,10 @@ let whitelistedAt = 0;
   function declareEventWindow() {
     //Event listener from window and extension.
     window.addEventListener("message", (event) => {
+      // F-60: the sessions the content script kept, at the load
+      if (event.data?.type === "keptSessions") kept.fromExtension(event.data.value);
       if (event.data?.type === "setSettings") {
+        kept.setEnabled(event.data.value?.keepBackupSessions !== false);
         debug = event.data.value?.debug === true;
         blockCsai = event.data.value?.blockCsai !== false;
         forcePopoutToken = event.data.value?.forcePopoutToken !== false;

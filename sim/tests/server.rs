@@ -216,3 +216,58 @@ async fn a_media_playlist_is_answered_after_the_scenarios_delay() {
     assert!(playlist.starts_with("#EXTM3U"));
     assert!(started.elapsed().as_millis() >= 150);
 }
+
+#[tokio::test]
+async fn with_tokens_in_break_a_token_asked_inside_the_shared_break_gets_it_and_one_asked_before_does_not() {
+    // B-068: a token asked while the page is in a break is a new session with its own ad; a session from before stays
+    // clean through it, also when it is read for the first time inside the break
+    let scenario = PREROLL
+        .replace(r#""at": 0, "segments": 4"#, r#""at": 3, "segments": 4"#)
+        .replace(r#""breaks""#, r#""sharedBreaks": true, "tokensInBreak": true, "breaks""#);
+    let f = fixture(&scenario);
+    let main = variant_url(&f.twitch("GET", &usher("site"), "").await.1);
+    let before = variant_url(&f.twitch("GET", &usher("frontpage"), "").await.1);
+    f.twitch("GET", &main, "").await;
+    f.advance(8_000); // 4 segments on: the break started a segment ago
+    let inside = variant_url(&f.twitch("GET", &usher("frontpage"), "").await.1);
+    assert!(f.twitch("GET", &main, "").await.1.contains("Amazon|SIMAD"));
+    assert!(!f.twitch("GET", &before, "").await.1.contains("Amazon|SIMAD"));
+    assert_eq!(f.twitch("GET", &inside, "").await.1.matches(",Amazon|SIMAD\n").count(), 2);
+    f.advance(8_000); // the break is over: a token asked now is clean
+    let after = variant_url(&f.twitch("GET", &usher("frontpage"), "").await.1);
+    assert!(!f.twitch("GET", &after, "").await.1.contains("Amazon|SIMAD"));
+    // without tokensInBreak, a frontpage token asked inside the break is clean
+    let off = fixture(&scenario.replace(r#""tokensInBreak": true, "#, ""));
+    let main = variant_url(&off.twitch("GET", &usher("site"), "").await.1);
+    off.twitch("GET", &main, "").await;
+    off.advance(8_000);
+    let inside = variant_url(&off.twitch("GET", &usher("frontpage"), "").await.1);
+    assert!(!off.twitch("GET", &inside, "").await.1.contains("Amazon|SIMAD"));
+}
+
+#[tokio::test]
+async fn with_shared_breaks_a_token_asked_later_gets_the_break_at_the_same_segments() {
+    // B-062: a midroll reaches every token at once; without sharedBreaks a token counts the break from its own first poll
+    let scenario = PREROLL
+        .replace(r#""at": 0, "segments": 4"#, r#""at": 3, "segments": 4"#)
+        .replace(r#""frontpage": { "breaks": false }"#, "")
+        .replace(r#""breaks""#, r#""sharedBreaks": true, "breaks""#);
+    assert!(scenario.contains(r#""at": 3"#));
+    let f = fixture(&scenario);
+    let main = variant_url(&f.twitch("GET", &usher("site"), "").await.1);
+    let backup = variant_url(&f.twitch("GET", &usher("frontpage"), "").await.1);
+    f.twitch("GET", &main, "").await;
+    f.advance(8_000); // 4 segments on: the break started a segment ago
+    let (_, page) = f.twitch("GET", &main, "").await;
+    let (_, late) = f.twitch("GET", &backup, "").await;
+    assert_eq!(page.matches(",Amazon|SIMAD\n").count(), 2);
+    let dates = |t: &str| t.lines().filter(|l| l.starts_with("#EXT-X-PROGRAM-DATE-TIME")).map(String::from).collect::<Vec<_>>();
+    assert_eq!(dates(&page), dates(&late));
+    assert_eq!(late.matches(",Amazon|SIMAD\n").count(), 2);
+    let unshared = fixture(&scenario.replace(r#""sharedBreaks": true, "#, ""));
+    let main = variant_url(&unshared.twitch("GET", &usher("site"), "").await.1);
+    let backup = variant_url(&unshared.twitch("GET", &usher("frontpage"), "").await.1);
+    unshared.twitch("GET", &main, "").await;
+    unshared.advance(8_000);
+    assert!(!unshared.twitch("GET", &backup, "").await.1.contains("Amazon|SIMAD"));
+}

@@ -34,6 +34,15 @@ pub struct Scenario {
     /// the previous answer of the backup loop, median 0.44 s). 0: at once.
     #[serde(default)]
     pub playlist_delay_ms: u64,
+    /// B-062: a midroll reaches every token at once: the breaks' `at` counts from the earliest first poll of the
+    /// scenario's tokens (the page's) for every token, instead of each token's own first poll (`breaksSooner` unused).
+    #[serde(default)]
+    pub shared_breaks: bool,
+    /// B-068 (with `sharedBreaks`): a token whose usher request comes while the shared timeline is in a break is a new
+    /// session with its own ad: it gets the breaks whatever its type's `breaks`. A token asked before keeps its type's,
+    /// also when it is read for the first time inside the break.
+    #[serde(default)]
+    pub tokens_in_break: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -70,6 +79,14 @@ pub struct Break {
     /// `#EXTINF` title of the ad segments (`Amazon|<id>`, a 10-digit number, `InnovidAds|<id>`; B-035).
     #[serde(default = "default_title")]
     pub title: String,
+    /// B-069: once the window lists only this break's ad segments, `MEDIA-SEQUENCE` stays at its first ad segment and
+    /// the playlist grows by one ad segment a segment's time, to the break's last (`ssai` only).
+    #[serde(default)]
+    pub grow: bool,
+    /// B-066, B-069: ms the playlist stays as it was at the break's last ad segment, with no live segment behind,
+    /// before the live window comes back at the stream clock (its numbers past the break's end by the time held).
+    #[serde(default)]
+    pub hold_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
