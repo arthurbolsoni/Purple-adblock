@@ -919,6 +919,56 @@ describe("pinned and contaminated backup types", () => {
     expect((await poll(worker)).media).toEqual(["chunked.m3u8", "popout-chunked.m3u8", "frontpage-chunked.m3u8"]);
   });
 
+  // F-61 (T-866): through L2-23's midroll with no clean backup, 2.8.1 asked 360 backup tokens and main 451 in 355 s, a
+  // new one per type at each poll after F-10's 5 s; a token asked inside a break lists ads (B-068, 0 of 442 logged out).
+  // holdBackupTokens on (its default): each type's first master stays through its ads and is read again
+  const adsBreak = async (settings: Record<string, unknown>) => {
+    setSystemTime(T0);
+    const worker = await breakWith({ popout: ads, frontpage: ads }, { holdBackupTokens: true, recheckHeldBackups: false, ...settings }, midroll);
+    await poll(worker); // tokens requested
+    await servers(worker, 3);
+    await poll(worker); // both with ads: a new token each, next to the first master
+    await settle(() => worker.twitch.callsOf("gql").length >= 4);
+    await servers(worker, 5);
+    return worker;
+  };
+
+  test.each([
+    ["default", {}, 0],
+    ["0 (a new token at every poll with ads)", { breakTokenIntervalMs: 0 }, 8],
+    ["default, holdBackupTokens off (no master left to read)", { holdBackupTokens: false }, 8],
+  ])("breakTokenIntervalMs %s: new tokens for types whose backups keep listing ads", async (_, settings, expected) => {
+    const worker = await adsBreak(settings);
+    const tokens = () => worker.twitch.callsOf("gql").length;
+    const before = tokens();
+
+    for (let i = 1; i <= 4; i++) {
+      setSystemTime(T0 + i * 5001); // past F-10's 5 s: both types read again, ads again
+      const { media } = await poll(worker);
+      if (settings.holdBackupTokens !== false) expect(media).toEqual(expect.arrayContaining(["popout-chunked.m3u8", "frontpage-chunked.m3u8"]));
+      await settle(() => tokens() - before >= (expected * i) / 4);
+      await servers(worker, 3);
+    }
+    await Bun.sleep(5);
+    expect(tokens() - before).toBe(expected);
+  });
+
+  test("breakTokenIntervalMs default: the next new token of a type whose backups keep listing ads at its first read 30 s or more after its last", async () => {
+    const worker = await adsBreak({});
+    const types = () => worker.twitch.callsOf("gql").map((c) => c.playerType);
+    const before = types().length;
+
+    setSystemTime(T0 + 29_000);
+    await poll(worker);
+    await Bun.sleep(5);
+    expect(types().length).toBe(before);
+
+    setSystemTime(T0 + 34_001); // past F-10's 5 s after the read at 29 s
+    await poll(worker);
+    await settle(() => types().length >= before + 2);
+    expect(types().slice(before).sort()).toEqual(["frontpage", "popout"]);
+  });
+
   // F-53 (T-854): a break only autoplay served after 4 source types had ads starts the next break with autoplay
   test.each([
     [true, ["chunked.m3u8", "autoplay-chunked.m3u8"]],
@@ -945,7 +995,8 @@ describe("pinned and contaminated backup types", () => {
   // first (F-38 can release it), each new token replacing the one before it
   test("holdBackupTokens on: a type that returned ads keeps its first master next to the new token's, two at most", async () => {
     setSystemTime(T0);
-    const worker = await breakWith({ popout: ads }, { holdBackupTokens: true }, midroll);
+    // F-61 off: a new token at every read with ads (F-61 spaces them, its own tests above)
+    const worker = await breakWith({ popout: ads }, { holdBackupTokens: true, breakTokenIntervalMs: 0 }, midroll);
     await poll(worker);
     await servers(worker, 1);
     const first = worker.player.currentStream().getStreamByStreamType("popout")[0];

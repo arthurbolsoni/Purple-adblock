@@ -42,6 +42,8 @@ export type Setting = {
   recheckHeldBackups?: boolean;
   // F-60: the backup sessions read without ads kept across a page reload (default on)
   keepBackupSessions?: boolean;
+  // F-61: the least time in ms between two new tokens of a type whose backups listed ads (default 30000; 0: off)
+  breakTokenIntervalMs?: number;
   // F-49: the client-side ad slot's DATERANGE (twitch-maf-ad) out of the playlist given to the player (default on)
   stripAdSlotMarkers?: boolean;
   // F-50: the ad's URLs and verifications emptied in the playlist given to the player (default on)

@@ -38,6 +38,7 @@
     homeBackups: true,
     recheckHeldBackups: true,
     keepBackupSessions: true,
+    breakTokenIntervalMs: 30000,
     decoderNudge: true,
     postBreakWedge: true,
     driftCatchUp: true,

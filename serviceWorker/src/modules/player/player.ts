@@ -61,6 +61,8 @@ export function isLogin(value: unknown): boolean {
 
 // F-10: how long a type whose backup had ads (or announced its own break) is left out of the chain
 export const CONTAMINATED_MS = 5000;
+// F-61: the least time between two new tokens of a type whose backups listed ads (breakTokenIntervalMs)
+export const BREAK_TOKEN_INTERVAL_MS = 30_000;
 // F-14: how long after the last poll that listed it an ad URI is still answered with the blank segment (as Brave's script)
 export const BLANK_TTL_MS = 120_000;
 // E6, F-18: wait between pause and play at the break edges unless pausePlayDelayMs sets another; 1500 until soak d
@@ -91,6 +93,7 @@ export class Player {
   private playerVariants = new Map<string, { stream: Stream; variant: StreamUrl }>(); //variant URL (without query) of the player's masters
   private pinnedType: string | null = null; // F-10: type of the last clean backup delivered
   private contaminatedUntil = new Map<string, number>(); // F-10: type -> time (ms) until which it is skipped
+  private adTokenAt = new Map<string, number>(); // F-61: type -> when its last new token after ads was asked
   // F-59 (T-863): per full-quality type, the first backup of this break whose playlist had ads: its server and variant,
   // the newest segment number of its last read without ads (-1: none since its last read with ads), its last read (ms)
   private heldBackups = new Map<string, { server: Server; variant: StreamUrl; cleanNumber: number; lookedAt: number }>();
@@ -618,9 +621,25 @@ export class Player {
   // (L2-15)
   private noteBackup(type: string, backup: { data: string | null; dump: string[]; contaminated: boolean }, dump: string[]) {
     const hold = this.setting?.holdBackupTokens !== false;
-    if (!backup.data) this.currentStream().createStreamAccess(type, this.integrityToken, tokenParams(type).platform, hold);
+    if (!backup.data && this.wantsToken(type, backup.contaminated)) this.currentStream().createStreamAccess(type, this.integrityToken, tokenParams(type).platform, hold);
     if (backup.dump) dump.push(...backup.dump);
     if (backup.contaminated && !backup.data) this.contaminatedUntil.set(type, Date.now() + CONTAMINATED_MS);
+  }
+
+  // F-61 (T-866): with breakTokenIntervalMs (default BREAK_TOKEN_INTERVAL_MS, 0: off), a type whose backups listed ads
+  // gets a new token at most once in that time; until then its masters are read again (F-10's 5 s apart, F-59). A token
+  // asked inside a break lists ads (B-068: 0 of 442 logged out; T-867: tokens asked at a midroll's start listed ads
+  // until the page's ended), and L2-23's midroll with no clean backup took 451 tokens in 227 s with one per poll.
+  // A type with no master or whose playlist failed still gets one at once. With holdBackupTokens off every master with
+  // ads goes (F-40), so the type has none left to read and gets a token at once too.
+  private wantsToken(type: string, ads: boolean): boolean {
+    const value = this.setting?.breakTokenIntervalMs;
+    const interval = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : BREAK_TOKEN_INTERVAL_MS;
+    if (!ads || interval === 0 || this.setting?.holdBackupTokens === false) return true;
+    const last = this.adTokenAt.get(type);
+    if (last != null && Date.now() - last < interval) return false;
+    this.adTokenAt.set(type, Date.now());
+    return true;
   }
 
   // F-54 (T-855): with earlyReloadPolls (default 3), the player is reloaded after that many polls in a row whose playlist
