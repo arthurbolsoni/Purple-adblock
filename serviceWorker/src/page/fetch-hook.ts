@@ -2,6 +2,7 @@
 // page always gets the original Response object, unread (CLAUDE.md rule 4). Browsers reject a body on a 204 or 304
 // response, so rebuilding responses would break those requests.
 
+import { isLogin } from "../login";
 import { urlOf } from "../url";
 import { isEdgeAds } from "./xhr-hook";
 
@@ -20,6 +21,9 @@ export type FetchHookHandlers = {
   onGqlHeaders?: (headers: Record<string, string>) => void;
   // T-408 (F-12): while this returns true, the page's PlaybackAccessToken requests ask for a popout token
   forcePopoutToken?: () => boolean;
+  // T-871 (F-63): while this returns true, a logged-out page's PlaybackAccessToken requests ask for an embed token
+  // without the device id headers (in place of F-12's popout)
+  embedPageToken?: () => boolean;
   // T-301 (F-04): requests to edge.ads.twitch.tv get an empty 200 in the page while this returns true
   blockCsai?: () => boolean;
   onCsaiBlocked?: (url: string) => void;
@@ -54,10 +58,10 @@ function gqlHeaders(input: RequestInfo | URL, init?: RequestInit): Record<string
   return found;
 }
 
-// T-408 (F-12): a GQL body whose PlaybackAccessToken operations ask for `popout` instead of their playerType, as in
-// Brave's scriptlet (behavior reimplemented, docs/research.md). picture-by-picture operations stay, for E10. The same
-// text comes back when nothing changes or the body is not JSON.
-export function popoutTokenBody(body: string): string {
+// T-408 (F-12), T-871 (F-63): a GQL body whose PlaybackAccessToken operations ask for `type` instead of their
+// playerType, as Brave's scriptlet does for popout (behavior reimplemented, docs/research.md). picture-by-picture
+// operations stay, for E10. The same text comes back when nothing changes or the body is not JSON.
+function tokenBody(body: string, type: string): string {
   if (!body.includes("PlaybackAccessToken")) return body;
   let parsed: any;
   try {
@@ -67,12 +71,31 @@ export function popoutTokenBody(body: string): string {
   }
   let changed = false;
   for (const op of Array.isArray(parsed) ? parsed : [parsed]) {
-    const type = op?.variables?.playerType;
-    if (!String(op?.operationName ?? "").startsWith("PlaybackAccessToken") || !type || type === "popout" || type === "picture-by-picture") continue;
-    op.variables.playerType = "popout";
+    const current = op?.variables?.playerType;
+    if (!String(op?.operationName ?? "").startsWith("PlaybackAccessToken") || !current || current === type || current === "picture-by-picture") continue;
+    op.variables.playerType = type;
     changed = true;
   }
   return changed ? JSON.stringify(parsed) : body;
+}
+
+export const popoutTokenBody = (body: string) => tokenBody(body, "popout");
+export const embedTokenBody = (body: string) => tokenBody(body, "embed");
+
+// T-871 (F-63): the device id headers of the page's token request; without them, and asked as embed, a logged-out
+// token's session had no preroll of its own (B-074)
+const DEVICE_ID_HEADERS = ["X-Device-Id", "Device-ID"];
+
+// the request's headers (the Request's own, then the init's) without the device id ones
+function withoutDeviceId(input: RequestInfo | URL, init: RequestInit): Headers {
+  const headers = new Headers(input instanceof Request ? input.headers : undefined);
+  new Headers(init.headers).forEach((value, name) => headers.set(name, value));
+  for (const name of DEVICE_ID_HEADERS) headers.delete(name);
+  return headers;
+}
+
+function authorization(input: RequestInfo | URL, init: RequestInit): string | null {
+  return new Headers(init.headers).get("Authorization") ?? (input instanceof Request ? input.headers.get("Authorization") : null);
 }
 
 export function createFetchHook(original: typeof fetch, handlers: FetchHookHandlers) {
@@ -96,9 +119,15 @@ export function createFetchHook(original: typeof fetch, handlers: FetchHookHandl
     }
 
     try {
-      if (typeof init?.body === "string" && isTarget(input, GQL) && handlers.forcePopoutToken?.()) {
-        const body = popoutTokenBody(init.body);
-        if (body !== init.body) init = { ...init, body };
+      if (typeof init?.body === "string" && isTarget(input, GQL)) {
+        const embed = handlers.embedPageToken?.() === true && !isLogin(authorization(input, init));
+        if (embed) {
+          const body = embedTokenBody(init.body);
+          if (body !== init.body) init = { ...init, body, headers: withoutDeviceId(input, init) };
+        } else if (handlers.forcePopoutToken?.()) {
+          const body = popoutTokenBody(init.body);
+          if (body !== init.body) init = { ...init, body };
+        }
       }
     } catch {
       // the request goes as the page made it

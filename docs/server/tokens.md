@@ -34,6 +34,10 @@ channel, [finding](../findings/2026-12-07-full-round.md#the-pages-gql-authorizat
 carried no `Authorization`, one carried `Authorization: undefined`; in the logged-out soaks of that day the page's
 `PlaybackAccessToken` request carried the header. Logged in, the page sends `Authorization: OAuth <token>`.
 
+The device id and the preroll (2026-12-10, Firefox 161 and Brave 158, logged out, [finding](../findings/2026-12-10-free-streams.md#part-6), B-074): on channels
+that gave a preroll at every load, the page's token asked as `embed` without `X-Device-Id` and `Device-ID` gave no
+preroll in 26 of 26 loads; as `embed` with them, 24 of 27 had one; as `site` or `popout`, every load had one.
+
 ## Responses
 
 | Shape | When | Evidence |

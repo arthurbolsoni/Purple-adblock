@@ -5,12 +5,21 @@ import { parseVariants } from "./master";
 import type { WorkerContext } from "../../scope";
 import { tokenParams } from "./backup-type";
 
+// F-62 (T-869): how long a channel's archive (or the lack of one) stands before findArchive asks again
+export const ARCHIVE_REFRESH_MS = 10 * 60_000;
+export const ARCHIVE_RETRY_MS = 60_000;
+export const ARCHIVE_TYPE = "archive";
+
 export class Stream {
   serverList: Server[] = []; //the list of servers links m3u8
   channelName: string; //the channel name
   usherUrl?: string; // F-08: the page's usher request for the channel; backups reuse its path and parameters
   twitchService: TwitchService;
   private pendingAccess = new Map<string, Promise<void>>(); //token requests in flight, by playerType
+  // F-62 (T-869): the variants of the channel's live archive (its VOD while Twitch records it); null: none found
+  archive: Server | null = null;
+  private archiveLookup: Promise<void> | null = null;
+  private archiveCheckedAt = -Infinity;
 
   constructor(
     channelName: string,
@@ -81,6 +90,37 @@ export class Stream {
       this.scope.logger(e);
       this.tried(playerType, "noMaster");
     }
+  }
+
+  // F-62: the channel's live archive: its id (GQL), its token and its master. Asked again ARCHIVE_REFRESH_MS after one was
+  // found, ARCHIVE_RETRY_MS after none was; a call while one is in flight waits for it
+  findArchive(integrityToken: string, now = Date.now()): Promise<void> {
+    if (this.archiveLookup) return this.archiveLookup;
+    if (now - this.archiveCheckedAt < (this.archive ? ARCHIVE_REFRESH_MS : ARCHIVE_RETRY_MS)) return Promise.resolve();
+    this.archiveCheckedAt = now;
+    this.archiveLookup = this.lookupArchive(integrityToken).finally(() => (this.archiveLookup = null));
+    return this.archiveLookup;
+  }
+
+  // F-62: an archive whose playlist is gone (403, 404) is dropped until the next lookup
+  dropArchive(): void {
+    this.archive = null;
+  }
+
+  private async lookupArchive(integrityToken: string): Promise<void> {
+    let found: Server | null = null;
+    try {
+      const id = await this.twitchService.liveArchive(this.channelName, integrityToken);
+      if (id) {
+        const access = await this.twitchService.vodAccessToken(id, integrityToken);
+        const urlList = parseVariants(await this.twitchService.getVodM3U8(id, access, this.usherUrl));
+        if (urlList.length) found = new Server({ type: ARCHIVE_TYPE, urlList, sig: true });
+      }
+    } catch (e) {
+      this.scope.logger(e);
+    }
+    this.archive = found;
+    this.scope.emit?.({ type: "archiveFound", channel: this.channelName, ok: found != null });
   }
 
   private tried(playerType: string, outcome: "noToken" | "noMaster") {

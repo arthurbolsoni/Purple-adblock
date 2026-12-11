@@ -271,3 +271,41 @@ async fn with_shared_breaks_a_token_asked_later_gets_the_break_at_the_same_segme
     unshared.advance(8_000);
     assert!(!unshared.twitch("GET", &backup, "").await.1.contains("Amazon|SIMAD"));
 }
+
+const ARCHIVE: &str = r#"{
+  "id": "T-archive", "channel": "simchannel", "window": 6,
+  "variants": [{ "name": "720p30", "resolution": "1280x720", "bandwidth": 3000000, "codecs": "avc1.4D401F,mp4a.40.2", "live": "live-720p", "ad": "ad-720p" }],
+  "archive": { "lagSegments": 2 }
+}"#;
+
+// B-072 (F-62): the archive lookup, its token, its master at usher /vod/<id>.m3u8, its media playlist and its segments
+#[tokio::test]
+async fn the_archive_is_found_and_served_and_its_segment_joins_five_live_files() {
+    let f = fixture(ARCHIVE);
+    let lookup = r#"{"query":"query { user(login: \"simchannel\") { videos(first: 1, type: ARCHIVE, sort: TIME) { edges { node { id status } } } } }"}"#;
+    let found: Value = serde_json::from_str(&f.twitch("POST", "https://gql.twitch.tv/gql", lookup).await.1).unwrap();
+    let id = found.pointer("/data/user/videos/edges/0/node/id").unwrap().as_str().unwrap().to_string();
+    let (status, master) = f.twitch("GET", &format!("https://usher.ttvnw.net/vod/{id}.m3u8?token=x&sig=y"), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let playlist_url = variant_url(&master);
+    assert_eq!(playlist_url, "https://archive.sim.ttvnw.net/archive/720p30/index-dvr.m3u8");
+    // 24 s: stream segments 0 to 11, lag 2: archive segments 0 and 1 complete
+    f.advance(24_000);
+    let playlist = f.twitch("GET", &playlist_url, "").await.1;
+    assert!(playlist.ends_with("#EXTINF:10.000,\n0.ts\n#EXTINF:10.000,\n1.ts\n"));
+    // the fixture's three live files: archive segment 1 is stream segments 5 to 9, files 2, 0, 1, 2, 0
+    let (status, segment) = f.twitch("GET", "https://archive.sim.ttvnw.net/archive/720p30/1.ts", "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(segment, "live-720p 2live-720p 0live-720p 1live-720p 2live-720p 0");
+    assert_eq!(f.twitch("GET", "https://usher.ttvnw.net/vod/999.m3u8", "").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn without_an_archive_the_lookup_lists_none_and_usher_answers_404() {
+    let f = fixture(PREROLL);
+    let lookup = r#"{"query":"query { user(login: \"simchannel\") { videos(first: 1, type: ARCHIVE, sort: TIME) { edges { node { id status } } } } }"}"#;
+    let found: Value = serde_json::from_str(&f.twitch("POST", "https://gql.twitch.tv/gql", lookup).await.1).unwrap();
+    assert_eq!(found.pointer("/data/user/videos/edges").unwrap().as_array().unwrap().len(), 0);
+    assert_eq!(f.twitch("GET", "https://usher.ttvnw.net/vod/5000.m3u8", "").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(f.twitch("GET", "https://archive.sim.ttvnw.net/archive/720p30/index-dvr.m3u8", "").await.0, StatusCode::NOT_FOUND);
+}

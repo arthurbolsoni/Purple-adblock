@@ -48,6 +48,29 @@ export function usherUrl(channelName: string, access: Access, original?: string)
   );
 }
 
+// F-62 (T-869): the usher URL of a live channel's archive (its VOD while Twitch records it): /vod/<id>.m3u8 with the
+// parameters the archive probe used (docs/findings/probes/archive_align_probe.py) and the codecs the page asks for
+export function vodUsherUrl(vodID: string, access: Access, original?: string): string {
+  let codecs = "avc1";
+  try {
+    if (original) codecs = new URL(original).searchParams.get("supported_codecs") || codecs;
+  } catch {
+    // not a URL: avc1
+  }
+  const params = [
+    "allow_source=true",
+    "allow_audio_only=true",
+    `p=${Math.floor(Math.random() * 1e7)}`,
+    "platform=web",
+    "player_backend=mediaplayer",
+    "playlist_include_framerate=true",
+    `supported_codecs=${encodeURIComponent(codecs)}`,
+    `sig=${encodeURIComponent(access.signature)}`,
+    `token=${encodeURIComponent(access.token)}`,
+  ];
+  return `https://usher.ttvnw.net/vod/${encodeURIComponent(vodID)}.m3u8?${params.join("&")}`;
+}
+
 export class TwitchService {
     constructor(private readonly scope: WorkerContext) { }
 
@@ -83,7 +106,14 @@ export class TwitchService {
     // T-401 (F-05): with the headers of the page's GQL requests (device id, Authorization, client version and session)
     // `seen.status`: the answer's HTTP status (F-31)
     // `anonymous` (F-41): the page's headers but Authorization
+    // F-62: the archive's token comes as videoPlaybackAccessToken
     private async gql(body: object, integrityToken: string, seen = { status: 0 }, anonymous = false): Promise<{ token: string; signature: string } | null> {
+        const answer = await this.gqlAnswer(body, integrityToken, seen, anonymous);
+        const access = answer?.data?.streamPlaybackAccessToken ?? answer?.streamPlaybackAccessToken ?? answer?.data?.videoPlaybackAccessToken;
+        return access?.value && access?.signature ? { token: access.value, signature: access.signature } : null;
+    }
+
+    private async gqlAnswer(body: object, integrityToken: string, seen = { status: 0 }, anonymous = false): Promise<any> {
         // T-402 (F-06): executed by the page when it offers its bridge, else by the worker
         const page = this.scope.gqlHeaders ?? {};
         const headers: Record<string, string> = { ...page, "Host": "gql.twitch.tv", "Client-ID": "kimne78kx3ncx6brgo4mv6wki5h1ko", "Client-Integrity": integrityToken || page["Client-Integrity"] || "" };
@@ -93,9 +123,33 @@ export class TwitchService {
             ? await this.scope.pageGql.request(JSON.stringify(body), headers)
             : await this.scope.request(GQL_URL, { method: "POST", headers, body: JSON.stringify(body) });
         seen.status = typeof response?.status === "number" ? response.status : 0;
-        const answer = await response.json();
-        const access = answer?.data?.streamPlaybackAccessToken ?? answer?.streamPlaybackAccessToken;
-        return access?.value && access?.signature ? { token: access.value, signature: access.signature } : null;
+        return response.json();
+    }
+
+    // F-62 (T-869): the id of the channel's newest archive while Twitch records it (status RECORDING); null otherwise
+    // (the channel keeps no VODs, or its newest archive is a past broadcast's)
+    async liveArchive(channelName: string, integrityToken: string): Promise<string | null> {
+        const query = `query { user(login: ${JSON.stringify(channelName)}) { videos(first: 1, type: ARCHIVE, sort: TIME) { edges { node { id status } } } } }`;
+        const answer = await this.gqlAnswer({ query }, integrityToken);
+        const node = answer?.data?.user?.videos?.edges?.[0]?.node;
+        return node?.status === "RECORDING" && node?.id ? String(node.id) : null;
+    }
+
+    // F-62: the archive's access token: PlaybackAccessToken with isVod (the persisted query first, then the full one)
+    async vodAccessToken(vodID: string, integrityToken: string): Promise<Access> {
+        const variables = { isLive: false, login: "", isVod: true, vodID, playerType: "site", platform: "web" };
+        const persisted = await this.gql({ operationName: "PlaybackAccessToken", variables, extensions: { persistedQuery: { version: 1, sha256Hash: PLAYBACK_ACCESS_TOKEN_HASH } } }, integrityToken);
+        if (persisted) return persisted;
+        const full = await this.gql({ operationName: "PlaybackAccessToken_Template", query: PLAYBACK_ACCESS_TOKEN_QUERY, variables }, integrityToken);
+        if (full) return full;
+        throw new Error("PlaybackAccessToken: no token for the archive");
+    }
+
+    // F-62: the archive's master; `original`: the page's usher request (its codecs)
+    async getVodM3U8(vodID: string, access: Access, original?: string): Promise<string> {
+        const response = await this.scope.request(vodUsherUrl(vodID, access, original));
+        if (!response.ok) throw new Error(`archive master: status ${response.status}`);
+        return response.text();
     }
 
     // `original`: the page's usher request for the channel (F-08). F-31: a failed one (its HTTP status, 0 for a network

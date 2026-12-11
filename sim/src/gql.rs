@@ -13,8 +13,16 @@ pub fn answer(scenario: &Scenario, body: &str) -> Value {
     }
 }
 
+/// B-072 (F-62): the id usher's `/vod/<id>.m3u8` answers for the scenario's archive.
+pub const ARCHIVE_ID: &str = "5000";
+
 fn operation(scenario: &Scenario, op: &Value) -> Value {
     let name = op.get("operationName").and_then(Value::as_str).unwrap_or("");
+    // F-62: the archive lookup, a query with no operation name; the channel's archive recording when the scenario has one
+    if name.is_empty() && op.get("query").and_then(Value::as_str).is_some_and(|q| q.contains("videos(")) {
+        let edges = if scenario.archive.is_some() { json!([{ "node": { "id": ARCHIVE_ID, "status": "RECORDING" } }]) } else { json!([]) };
+        return json!({ "data": { "user": { "videos": { "edges": edges } } } });
+    }
     if !name.starts_with("PlaybackAccessToken") {
         // the page's other operations: an empty answer is enough for the isolated page
         return json!({ "data": {}, "extensions": { "operationName": name } });
@@ -28,6 +36,14 @@ fn operation(scenario: &Scenario, op: &Value) -> Value {
         return json!({ "errors": [{ "message": message }], "data": { "streamPlaybackAccessToken": null } });
     }
     let platform = op.pointer("/variables/platform").and_then(Value::as_str).unwrap_or("web");
+    // F-62: the archive's token (isVod)
+    if op.pointer("/variables/isVod").and_then(Value::as_bool) == Some(true) {
+        let vod = op.pointer("/variables/vodID").and_then(Value::as_str).unwrap_or("");
+        return json!({
+            "data": { "videoPlaybackAccessToken": { "value": json!({ "vod_id": vod, "player_type": player_type }).to_string(), "signature": "simsignature", "__typename": "PlaybackAccessToken" } },
+            "extensions": { "operationName": name }
+        });
+    }
     let login = op.pointer("/variables/login").and_then(Value::as_str).unwrap_or(&scenario.channel);
     json!({
         "data": { "streamPlaybackAccessToken": { "value": token_value(login, player_type, platform), "signature": "simsignature", "__typename": "PlaybackAccessToken" } },
@@ -97,6 +113,18 @@ mod tests {
         assert_eq!(answer(&scenario(), hashed)["errors"][0]["message"], "PersistedQueryNotFound");
         let embed = r#"{"operationName":"PlaybackAccessToken","query":"q","variables":{"playerType":"embed"}}"#;
         assert_eq!(answer(&scenario(), embed)["errors"][0]["message"], "service error");
+    }
+
+    #[test]
+    fn the_archive_lookup_and_its_token() {
+        let lookup = r#"{"query":"query { user(login: \"simchannel\") { videos(first: 1, type: ARCHIVE, sort: TIME) { edges { node { id status } } } } }"}"#;
+        assert_eq!(answer(&scenario(), lookup).pointer("/data/user/videos/edges").unwrap(), &json!([]));
+        let mut with = scenario();
+        with.archive = Some(crate::scenario::Archive { lag_segments: 2 });
+        assert_eq!(answer(&with, lookup).pointer("/data/user/videos/edges/0/node").unwrap(), &json!({ "id": ARCHIVE_ID, "status": "RECORDING" }));
+        let token = r#"{"operationName":"PlaybackAccessToken_Template","query":"q","variables":{"isLive":false,"login":"","isVod":true,"vodID":"5000","playerType":"site","platform":"web"}}"#;
+        let value = answer(&with, token).pointer("/data/videoPlaybackAccessToken/value").unwrap().as_str().unwrap().to_string();
+        assert!(value.contains("\"vod_id\":\"5000\""));
     }
 
     #[test]

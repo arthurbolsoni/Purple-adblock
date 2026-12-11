@@ -107,23 +107,54 @@ describe("messages", () => {
     expect(main.posted).toContainEqual({ funcName: "gqlResponse", value: { id: 5, status: 200, body: "" } });
   });
 
-  // T-408 (F-12): the page's token request asks for popout until a setSettings turns forcePopoutToken off
+  // T-408 (F-12): the page's token request asks for popout until a setSettings turns forcePopoutToken off (F-63 off,
+  // which takes the logged-out request in its place)
   test("the page's PlaybackAccessToken goes as popout, and as the page made it with forcePopoutToken off", async () => {
     const body = JSON.stringify({ operationName: "PlaybackAccessToken", variables: { login: "channel", playerType: "site" } });
     const sentType = () => JSON.parse(env.pageFetch.calls.at(-1)!.init.body).variables.playerType;
+    const base = { whitelist: [], toggleProxy: false, proxyUrl: "", embedPageToken: false };
 
+    window.postMessage({ type: "setSettings", value: base }, "*");
+    await Bun.sleep(5);
     await fetch("https://gql.twitch.tv/gql", { method: "POST", body });
     expect(sentType()).toBe("popout");
 
-    window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "", forcePopoutToken: false } }, "*");
+    window.postMessage({ type: "setSettings", value: { ...base, forcePopoutToken: false } }, "*");
     await Bun.sleep(5);
     await fetch("https://gql.twitch.tv/gql", { method: "POST", body });
     expect(sentType()).toBe("site");
 
-    window.postMessage({ type: "setSettings", value: { whitelist: [], toggleProxy: false, proxyUrl: "" } }, "*");
+    window.postMessage({ type: "setSettings", value: base }, "*");
     await Bun.sleep(5);
     await fetch("https://gql.twitch.tv/gql", { method: "POST", body });
     expect(sentType()).toBe("popout");
+  });
+
+  // T-871 (F-63): logged out, the page's token request asks for embed without the device id until a setSettings turns
+  // embedPageToken off (then F-12's popout). The logged-in case is in the unit tests: an Authorization sent here would
+  // reach the GQL headers the later tests expect.
+  test("logged out, the page's PlaybackAccessToken goes as embed without the device id; off, as popout", async () => {
+    const body = JSON.stringify({ operationName: "PlaybackAccessToken", variables: { login: "channel", playerType: "site" } });
+    const headers = { "Client-ID": "CLIENT_ID", "X-Device-Id": "DEVICE_ID" };
+    const last = () => env.pageFetch.calls.at(-1)!.init;
+    const sent = () => [JSON.parse(last().body).variables.playerType, new Headers(last().headers).get("X-Device-Id")];
+    const base = { whitelist: [], toggleProxy: false, proxyUrl: "" };
+
+    window.postMessage({ type: "setSettings", value: base }, "*");
+    await Bun.sleep(5);
+    await fetch("https://gql.twitch.tv/gql", { method: "POST", headers, body });
+    expect(sent()).toEqual(["embed", null]);
+    expect(new Headers(last().headers).get("Client-ID")).toBe("CLIENT_ID");
+
+    window.postMessage({ type: "setSettings", value: { ...base, embedPageToken: false } }, "*");
+    await Bun.sleep(5);
+    await fetch("https://gql.twitch.tv/gql", { method: "POST", headers, body });
+    expect(sent()).toEqual(["popout", "DEVICE_ID"]);
+
+    window.postMessage({ type: "setSettings", value: base }, "*");
+    await Bun.sleep(5);
+    await fetch("https://gql.twitch.tv/gql", { method: "POST", headers, body });
+    expect(sent()).toEqual(["embed", null]);
   });
 
   test("quality changes reach the worker", () => {

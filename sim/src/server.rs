@@ -234,6 +234,13 @@ fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry:
     let host = t.host.as_str();
 
     if host == "usher.ttvnw.net" {
+        // B-072 (F-62): the archive's master
+        if let Some(id) = t.path.strip_prefix("/vod/").and_then(|p| p.strip_suffix(".m3u8")) {
+            if scenario.archive.is_some() && id == gql::ARCHIVE_ID {
+                return respond(StatusCode::OK, M3U8, playlist::archive_master(&scenario));
+            }
+            return respond(StatusCode::NOT_FOUND, "text/plain", "no such video");
+        }
         let channel = t
             .path
             .strip_prefix("/api/channel/hls/")
@@ -249,6 +256,37 @@ fn twitch(app: &App, method: &Method, t: &Target, body: &Bytes, now: i64, entry:
         entry.session = Some(id);
         entry.player_type = Some(player_type);
         return respond(StatusCode::OK, M3U8, playlist::master(&scenario, id, now));
+    }
+
+    // B-072 (F-62): the archive's media playlists, its init segment and its 10 s segments (five live files joined)
+    if format!("https://{host}") == playlist::ARCHIVE_HOST && t.path.starts_with("/archive/") {
+        let parts: Vec<&str> = t.path.trim_start_matches("/archive/").split('/').collect();
+        let (Some(archive), &[variant, name]) = (scenario.archive.clone(), parts.as_slice()) else {
+            return respond(StatusCode::NOT_FOUND, "text/plain", "no such archive file");
+        };
+        let Some(v) = scenario.variant(variant).cloned() else {
+            return respond(StatusCode::NOT_FOUND, "text/plain", "no such variant");
+        };
+        let counts = sim.counts.get(&v.name).copied().unwrap_or(Counts { live: 30, ad: 30 });
+        if name == "index-dvr.m3u8" {
+            return respond(StatusCode::OK, M3U8, playlist::archive_media(&scenario, &v, archive.lag_segments as i64, counts, sim.epoch_ms, now));
+        }
+        let folder = sim.dirs.media.join(&v.live);
+        drop(sim);
+        if name == "init-0.mp4" {
+            return file(&folder, "init.mp4");
+        }
+        let Some(files) = playlist::archive_segment_files(name, counts) else {
+            return respond(StatusCode::NOT_FOUND, "text/plain", "no such segment");
+        };
+        let mut bytes = Vec::new();
+        for n in files {
+            match std::fs::read(folder.join(format!("seg-{n:03}.{}", if v.fmp4 { "m4s" } else { "ts" }))) {
+                Ok(part) => bytes.extend(part),
+                Err(_) => return respond(StatusCode::NOT_FOUND, "text/plain", "not found"),
+            }
+        }
+        return respond(StatusCode::OK, if v.fmp4 { "video/mp4" } else { "video/mp2t" }, bytes);
     }
 
     if host.ends_with(".ttvnw.net") && t.path.starts_with("/v1/playlist/") {

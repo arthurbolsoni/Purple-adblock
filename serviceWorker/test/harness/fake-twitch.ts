@@ -1,7 +1,8 @@
 // In-memory Twitch for level 1 tests, exposed as a `fetch(input, init)` function.
 // Nothing here touches the network: an unknown URL gets a 404 and is recorded.
 
-export type CallKind = "usher" | "media" | "gql" | "integrity" | "ads" | "unknown";
+// "archive" (F-62): the live archive's GQL lookup, its VOD token and its usher master
+export type CallKind = "usher" | "media" | "gql" | "integrity" | "ads" | "archive" | "unknown";
 
 export type Call = {
   kind: CallKind;
@@ -16,6 +17,7 @@ export type Call = {
 type TokenReply = { status: number; body: unknown };
 
 const USHER = /^https:\/\/usher\.ttvnw\.net\/api\/(?:v2\/)?channel\/hls\/([^/?#]+)\.m3u8/;
+const VOD_USHER = /^https:\/\/usher\.ttvnw\.net\/vod\/([^/?#]+)\.m3u8/;
 const DEFAULT_PLAYER_TYPE = "site";
 
 // Token values FakeTwitch issues, so the usher request tells which playerType it came from.
@@ -27,6 +29,20 @@ export class FakeTwitch {
   private masters = new Map<string, string>();
   private media = new Map<string, string[]>();
   private tokens = new Map<string, TokenReply>();
+  private archives = new Map<string, { id: string; status: string }>();
+  private vodMasters = new Map<string, string>();
+
+  // F-62: the channel's newest archive, as GQL's user.videos(type: ARCHIVE) gives it; without one, no archive
+  archive(channel: string, id: string, status = "RECORDING"): this {
+    this.archives.set(channel, { id, status });
+    return this;
+  }
+
+  // F-62: the master usher's /vod/<id>.m3u8 gives (404 without one)
+  vodMaster(id: string, text: string): this {
+    this.vodMasters.set(id, text);
+    return this;
+  }
 
   // Master returned by usher for a channel; `playerType` matches the token issued by `gql` (default `site`).
   master(channel: string, text: string, playerType = DEFAULT_PLAYER_TYPE): this {
@@ -64,6 +80,13 @@ export class FakeTwitch {
       return text === undefined ? new Response("", { status: 404 }) : new Response(text);
     }
 
+    const vod = VOD_USHER.exec(url);
+    if (vod) {
+      this.record("archive", request);
+      const text = this.vodMasters.get(decodeURIComponent(vod[1]));
+      return text === undefined ? new Response("", { status: 404 }) : new Response(text);
+    }
+
     if (url.startsWith("https://gql.twitch.tv/integrity")) {
       this.record("integrity", request);
       return Response.json({ token: "INTEGRITY", expiration: 0, request_id: "REQUEST_ID" });
@@ -92,6 +115,20 @@ export class FakeTwitch {
   private gql(request: Omit<Call, "kind">): Response {
     const body = JSON.parse(request.body || "null");
     const operations: any[] = Array.isArray(body) ? body : [body];
+    // F-62: the archive's lookup and its VOD token
+    const lookup = operations.find((op) => typeof op?.query === "string" && op.query.includes("videos(") && !op.operationName);
+    if (lookup) {
+      this.record("archive", request);
+      const channel = /user\(login: "([^"]+)"\)/.exec(lookup.query)?.[1] ?? "";
+      const found = this.archives.get(channel);
+      return Response.json({ data: { user: { videos: { edges: found ? [{ node: found }] : [] } } } });
+    }
+    const vodToken = operations.find((op) => op?.operationName?.startsWith("PlaybackAccessToken") && op.variables?.isVod);
+    if (vodToken) {
+      this.record("archive", request);
+      const id = vodToken.variables.vodID;
+      return Response.json({ data: { videoPlaybackAccessToken: { value: `TOKEN-vod-${id}`, signature: `SIG-vod-${id}`, __typename: "PlaybackAccessToken" } } });
+    }
     const playerType = operations.find((op) => op?.operationName?.startsWith("PlaybackAccessToken"))?.variables?.playerType;
     this.record("gql", request, { playerType });
 

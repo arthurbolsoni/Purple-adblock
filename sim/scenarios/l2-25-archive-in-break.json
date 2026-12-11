@@ -1,0 +1,34 @@
+{
+  "id": "L2-25",
+  "description": "A midroll of 30 segments (60 s) on every token at once (`sharedBreaks`, B-062), 15 segments after the page's first poll, and new tokens asked inside it get it too (`tokensInBreak`, B-068): no backup is clean. The channel's archive is recording (B-072): GQL lists it, usher serves its master at /vod/5000.m3u8, its media playlists list every complete 10 s segment 2 stream segments behind the clock, without ads. Purple serves the archive's newest segments through the break (F-62) and goes back to the page's playlist after it",
+  "channel": "simchannel",
+  "variants": [
+    {
+      "name": "720p30",
+      "resolution": "1280x720",
+      "bandwidth": 3000000,
+      "codecs": "avc1.4D401F,mp4a.40.2",
+      "live": "live-720p",
+      "ad": "ad-720p"
+    },
+    {
+      "name": "360p30",
+      "resolution": "640x360",
+      "bandwidth": 800000,
+      "codecs": "avc1.4D401E,mp4a.40.2",
+      "live": "live-360p",
+      "ad": "ad-360p"
+    }
+  ],
+  "sharedBreaks": true,
+  "tokensInBreak": true,
+  "archive": { "lagSegments": 2 },
+  "breaks": [
+    {
+      "at": 15,
+      "segments": 30,
+      "roll": "MIDROLL",
+      "title": "Amazon|SIMMIDROLL"
+    }
+  ]
+}

@@ -33,6 +33,9 @@ The files added on 2026-10-08 follow the shapes of the playlists recorded in the
 | `backup-ads.m3u8` | the same window with the same ad break | synthetic |
 | `backup-announced-break.m3u8` | the same 8 live segments, then its own break announced after the last one: prefetch, `twitch-stitched-ad` starting at 12:10:18, `twitch-stream-source` `1234567890`, quartile, `DISCONTINUITY`, two prefetch lines to ad segments | shape observed (B-034, B-036), values synthetic |
 | `backup-fmp4-other-map.m3u8` | fMP4 backup with `init-backup.mp4`, aligned with `media-live-fmp4.m3u8` | synthetic |
+| `master-archive.m3u8` | a live archive's master at usher `/vod/<id>.m3u8` (B-072), user IP and serving id replaced by placeholders | synthetic, in the shape observed on 2026-12-10 |
+| `archive-ts.m3u8` | a live archive's TS media playlist (`EVENT`, 10 s segments, relative URIs) | synthetic, in the shape observed on 2026-12-10 |
+| `archive-fmp4.m3u8` | the same in fMP4, with `EXT-X-MAP` and `PROGRAM-DATE-TIME` | synthetic, in the shape observed on 2026-12-10 |
 
 ## `gql/`
 

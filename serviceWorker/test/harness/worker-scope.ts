@@ -10,8 +10,10 @@ import { FakeTwitch } from "./fake-twitch";
 // tests count the token requests of one break), alignBackupSequence off (on by default since T-817: the fixtures'
 // backups number the stream from other bases) and pausePlayOnBreaks on (off by default since T-809: the break tests
 // check E6's pause and play) and androidBackups off (on by default since T-838's F-35: the tests count the token
-// requests of the web types). Tests of the defaults pass productDefaults: true.
-export const TEST_SETTINGS = { prewarmAtLoad: false, alignBackupSequence: false, pausePlayOnBreaks: true, androidBackups: false };
+// requests of the web types) and archiveFallback off (on by default since T-869's F-62: a break no backup serves without
+// ads gets the channel's live archive, and the break tests check the blank segments). Tests of the defaults pass
+// productDefaults: true.
+export const TEST_SETTINGS = { prewarmAtLoad: false, alignBackupSequence: false, pausePlayOnBreaks: true, androidBackups: false, archiveFallback: false };
 
 export function createWorkerScope(twitch = new FakeTwitch(), { productDefaults = false } = {}) {
   const target = new EventTarget();

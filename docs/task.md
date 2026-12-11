@@ -1034,6 +1034,39 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - Done when: the cause written down (a Purple fix task with a failing level 1 test, a server behavior B-xxx, or a cause outside Purple).
 - Tests: level 3 on Brave on a live channel (any channel; one whose master lists HEVC or AV1 for the codec checks)
 
+### T-869 Requests that give a playlist without ads in a break, and whether the volume of tokens brings more ads
+- [x] Status · F-09 · F-40 · F-41 · F-61 · F-62 · F-63 · B-065 · B-067 · B-068 · B-071 · B-072 · B-073 · B-074 · done 2026-12-10, parts 1 to 6 (03:00 to 22:21). Finding: `docs/findings/2026-12-10-free-streams.md`. Tokens: 978 of 978 named `show_ads` and `server_ads`, in every combination. In breaks, logged out, no backup combination was clean through every break; the live archive was (F-62, T-870). Volume: bursts of up to 150 tokens did not raise the share of sessions with a preroll of their own (B-073); an effect per address or account over days is not separated (Q-010). While the page lists its preroll, every new session from the address for the channel lists ads, with the Client-ID alone too (B-074). At the load, the page's token asked as `embed` without the device id headers had no preroll in 26 of 26 loads on channels with one at every load (B-074): T-871.
+- Origin: 2026-12-10, the maintainer: whether the ads a viewer gets bring more ads, and every combination of requests that may give ad-free playlists (backups, other calls, picture-by-picture).
+- What to check: per combination (type, platform, header set, Client-ID, backend, usher path and parameters), the share of reads without ad segments while the page lists ads: steady sessions, pools asked before the break, tokens asked in it; every variant of a session (audio only included); the channel's archive being recorded. The volume: own prerolls of probe tokens asked once a minute before, during and after bursts of 150 tokens; fresh-profile prerolls per load through the three phases.
+- Done when: a finding with the clean shares per combination, logged in and out, on Firefox and Brave, and the volume answer (with what one machine and one IP cannot separate); a Purple task for any combination that gives clean playlists in breaks.
+- Tests: level 3 (`free_stream_probe.py`); level 1 and 2 for any Purple change that follows
+
+### T-870 The live archive through breaks no backup serves (F-62)
+- [x] Status · F-14 · F-59 · F-62 · B-072 · T-869 · level 1 done 2026-12-10: F-62 (`archiveFallback`, `archiveRestart`, default on); level 2 done 2026-12-10: L2-25 passed on Brave 158 (the archive through a 60 s break, still 0 s; the control with `archiveFallback` off: still 58 s, 30 blank segments); level 3 done 2026-12-10 (55 loads, logged out and logged in): 13 of 13 breaks where the archive was found were served by it from the switch to the break's end (Firefox 161: 11, Brave 158: 2), the video still at most 2 s in a row on it, a restart out of it and the live stream after it every time; blank control: still 31 to 91 s; one channel's archive master answered 403 (blank segments). Logged in, 1 break in 12 loads, served by a clean `picture-by-picture` backup: the archive behind the backups was not reached logged in. Finding: `docs/findings/2026-12-10-archive-fallback.md`.
+- Origin: 2026-12-10, T-869: the archive Twitch records during a live broadcast lists no stitched ad and shares the live stream's timestamps (B-072).
+- What to check: through a break with no clean backup, the player plays the archive (time and frames move, no stall, no player error) and goes back to the live stream at the end of the break; the same at a preroll on a load; logged in, and on Brave; how often the archive serves a break with the default backup chain in front of it.
+- Done when: level 1 tests of the archive's lookup, window and numbering, the restarts and the settings; level 3 runs on Firefox and Brave with breaks served by the archive from start to end; a sim/ scenario that serves an archive (level 2).
+- Tests: TS-870; L2-25 (sim/ `archive`, B-072); level 3 (`docs/findings/probes/archive_fallback_probe.py`)
+
+### T-871 The page's token as `embed` without the device id, logged out (F-63)
+- [x] Status · F-12 · F-63 · B-074 · Q-020 · T-869 · T-872 · done 2026-12-11: F-63 (`embedPageToken`, default on), TS-871. Level 3 (finding, part 7; Firefox 161 and Brave 158, logged out, 4 channels per browser with a preroll at every load): with F-63 no load had a preroll (82 of 82) and every one started within 5 s; with 2.9.0, 79 of 79 had one, and Firefox started none of its 35 in the 60 s watched (their prerolls lasted longer, T-872); this tree with F-63 off started 6 of 12 on Firefox (all on the archive) and 14 of 16 on Brave. Logged in, no load had a preroll in any variant (104 loads, no Purple): F-63 stays logged out only (Q-020).
+- Origin: 2026-12-10, T-869 part 6: logged out, the page's token asked as `embed` without `X-Device-Id` and `Device-ID` gave no preroll in 26 of 26 loads on 8 channels with a preroll at every load (B-074).
+- What to check: with Purple, logged out, loads on channels with a preroll at every load start without a preroll and play; midrolls are still handled by the backups and the archive; logged in, what the same request gives (Q-020) before F-63 covers it.
+- Done when: level 1 tests of the hook and the setting; a level 3 run with Purple on Firefox and Brave, logged out, comparing `embedPageToken` on and off.
+- Tests: TS-871; level 3 (`docs/findings/probes/free_stream_probe.py pagetoken`, then with the Purple build)
+
+### T-872 The player not started after F-37's restart at the end of a preroll
+- [x] Status · F-14 · F-37 · F-62 · T-871 · done 2026-12-11: not Purple's. With no clean backup and no archive, a load stays black for the whole preroll (44 to 69 s on the channels measured) and starts when it ends, on Firefox and on Brave (14 of 14 loads with a preroll on Firefox, parts 7 and 8). The Brave channel whose loads did not start after F-37's restart did not start either in 8 loads without a preroll and in 3 loads without Purple (headless Brave). A page change that left out Purple's pause while the `<video>` had nothing loaded was tried and taken out (finding, part 8).
+- Origin: T-871's level 3 runs.
+- Tests: level 3 (`page_token_purple_probe.py --arms curoff curoff64off --seconds 180`)
+
+### T-873 Whether F-63 still removes prerolls, over days and on more addresses
+- [ ] Status · F-63 · B-074 · Q-020 · seen 2026-12-11 (finding `2026-12-10-free-streams.md`, parts 10 and 12): the `embed` token without the device id had no preroll on 16 of 17 channels until 04:52, then a preroll at 7 of 7 loads from 05:35 on a channel where it had had none; `frontpage` without the device id had none there (0 of 7). Every test ran from one address. At 06:05 to 06:35 on four other channels: `embed` without the device id 9 of 53 loads with a preroll, `frontpage` without it 17 of 51, as the page asks 44 of 54 (part 13). Hourly from 06:38 to 11:48 (part 14): each channel kept its share all six hours (part 6 channel 1 at 41 of 42 loads with a preroll, the three others at 15 of 123, as the page asks 177 of 180).
+- Origin: T-871's runs.
+- What to check: the page token variants of part 12 on the same channels at other hours and days, from this address and from another one (Q-010), logged out and on an account that gets ads (Q-020).
+- Done when: a finding with the share of loads without a preroll per variant over at least three days; a change to F-63 (another type, or a setting for it) if the share drops.
+- Tests: level 3 (`free_stream_probe.py pagetoken --variants r12`)
+
 ## Open decisions
 
 - E12 (proxy): the servers went offline in 2023 (#79) and the worker does not read `toggleProxy` or `proxyUrl`. Either bring back the proxy path with a user-provided URL or keep only the UI.

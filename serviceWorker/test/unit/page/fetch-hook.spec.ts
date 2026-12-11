@@ -247,3 +247,88 @@ describe("page token as popout", () => {
     expect(original.mock.calls[0][1]).toBe(init);
   });
 });
+
+// T-871 (F-63): logged out, with embedPageToken, the page's PlaybackAccessToken asks for an embed token and goes without
+// the device id headers; logged in it goes as F-12 makes it. picture-by-picture requests stay as they are (E10).
+describe("page token as embed without the device id", () => {
+  const GQL = "https://gql.twitch.tv/gql";
+  const fixture = fixtureJson<{ headers: Record<string, string>; body: string }>("gql/page-gql-init.json");
+  const single = fixture.body;
+  const batch = JSON.stringify(fixtureJson("gql/page-token-batch.json"));
+  const loggedOut = () => {
+    const { Authorization: _, ...rest } = fixture.headers;
+    return { ...rest, "Device-ID": "DEVICE_ID" };
+  };
+  const playerTypes = (body: string) => [JSON.parse(body)].flat().map((op: any) => op.variables?.playerType ?? null);
+
+  const hook = (embed: boolean, popout = true) => {
+    const original = mock(async (_input: any, _init?: any) => new Response("{}"));
+    const hooked = createFetchHook(original as any, { onIntegrity() {}, forcePopoutToken: () => popout, embedPageToken: () => embed });
+    return { original, hooked };
+  };
+  const sent = (original: ReturnType<typeof hook>["original"], i = 0) => original.mock.calls[i][1] as RequestInit;
+  const headerNames = (init: RequestInit) => [...new Headers(init.headers).keys()].sort();
+
+  test("logged out: playerType embed, the device id headers gone, every other header and the body otherwise kept", async () => {
+    const { original, hooked } = hook(true);
+    await hooked(GQL, { method: "POST", headers: loggedOut(), body: single });
+    const init = sent(original);
+    const body = JSON.parse(init.body as string);
+    expect(body.variables.playerType).toBe("embed");
+    expect({ ...body, variables: { ...body.variables, playerType: "site" } }).toEqual(JSON.parse(single));
+    const expected = Object.keys(loggedOut()).filter((name) => !["X-Device-Id", "Device-ID"].includes(name));
+    expect(headerNames(init)).toEqual(expected.map((name) => name.toLowerCase()).sort());
+    expect(new Headers(init.headers).get("Client-Integrity")).toBe("INTEGRITY");
+    expect(init.method).toBe("POST");
+  });
+
+  test("Authorization: undefined counts as logged out; headers as a Headers object or as pairs", async () => {
+    const { original, hooked } = hook(true);
+    await hooked(GQL, { method: "POST", headers: { ...loggedOut(), Authorization: "undefined" }, body: single });
+    await hooked(GQL, { method: "POST", headers: new Headers(loggedOut()), body: single });
+    await hooked(GQL, { method: "POST", headers: Object.entries(loggedOut()), body: single });
+    for (let i = 0; i < 3; i++) {
+      expect(JSON.parse(sent(original, i).body as string).variables.playerType).toBe("embed");
+      expect(new Headers(sent(original, i).headers).has("X-Device-Id")).toBe(false);
+      expect(new Headers(sent(original, i).headers).has("Device-ID")).toBe(false);
+    }
+  });
+
+  test("a batched body: only the PlaybackAccessToken operation changes", async () => {
+    const { original, hooked } = hook(true);
+    await hooked(GQL, { method: "POST", headers: loggedOut(), body: batch });
+    expect(playerTypes(sent(original).body as string)).toEqual([null, "embed", null]);
+    expect(new Headers(sent(original).headers).has("X-Device-Id")).toBe(false);
+  });
+
+  test("logged in: F-12's popout, every header kept", async () => {
+    const { original, hooked } = hook(true);
+    const init = { method: "POST", headers: fixture.headers, body: single };
+    await hooked(GQL, init);
+    expect(JSON.parse(sent(original).body as string).variables.playerType).toBe("popout");
+    expect(sent(original).headers).toBe(fixture.headers);
+  });
+
+  test("off: F-12's popout with every header, or the request as the page made it with F-12 off too", async () => {
+    const popout = hook(false);
+    await popout.hooked(GQL, { method: "POST", headers: loggedOut(), body: single });
+    expect(JSON.parse(sent(popout.original).body as string).variables.playerType).toBe("popout");
+    expect(new Headers(sent(popout.original).headers).get("X-Device-Id")).toBe("DEVICE_ID");
+
+    const none = hook(false, false);
+    const init = { method: "POST", headers: loggedOut(), body: single };
+    await none.hooked(GQL, init);
+    expect(sent(none.original)).toBe(init);
+  });
+
+  test("a picture-by-picture request alone, other operations and other URLs go as the page made them", async () => {
+    const { original, hooked } = hook(true);
+    const pbyp = { method: "POST", headers: loggedOut(), body: single.replace('"playerType":"site"', '"playerType":"picture-by-picture"') };
+    const notToken = { method: "POST", headers: loggedOut(), body: '{"operationName":"UseLive","variables":{"playerType":"site"}}' };
+    const other = { method: "POST", headers: loggedOut(), body: single };
+    await hooked(GQL, pbyp);
+    await hooked(GQL, notToken);
+    await hooked("https://gql.example/gql", other);
+    expect(original.mock.calls.map((call) => call[1])).toEqual([pbyp, notToken, other]);
+  });
+});

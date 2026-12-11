@@ -85,6 +85,7 @@ export class AppController {
       this.appService.setUsherUrl(url);
       this.appService.setPlayerMaster(text);
       this.appService.prewarmAtLoad();
+      this.appService.lookUpArchive();
     } catch (e) {
       // a failure in Purple's logic must not stop the player: it gets Twitch's master (F-31: the error's name is logged)
       this.scope.logger(e);

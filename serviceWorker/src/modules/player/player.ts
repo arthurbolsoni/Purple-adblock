@@ -1,3 +1,4 @@
+import { isLogin } from "../../login";
 import { Stream } from "../stream/stream";
 import { Setting } from "./setting.interface";
 import { StreamType } from "../stream/interface/stream.enum";
@@ -14,6 +15,7 @@ import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, seque
 import { parseVariants } from "../stream/master";
 import { ANONYMOUS, tokenParams } from "../stream/backup-type";
 import { KeptSessions, newestDate } from "../stream/kept-sessions";
+import { archiveWindow } from "./archive";
 import { eventsOn, type BackupOutcome, type PurpleEvent, type WorkerContext } from "../../scope";
 
 // F-09 (docs/feat.md). T-819: the types that give 720p first; picture-by-picture (360p only) after them, so a break
@@ -50,14 +52,8 @@ export const HELD_RECHECK_TIMEOUT_MS = 3000;
 // F-59: the 360p types; the others list the source quality
 const LOW_QUALITY_TYPES = new Set<string>([StreamType.AUTOPLAY, ANONYMOUS_AUTOPLAY, StreamType.PICTURE, ANDROID_PICTURE]);
 
-// T-859: an Authorization header value with a token after its scheme ("OAuth <token>"); twitch.tv sends "undefined"
-// when the page is not logged in
-const NO_TOKEN = new Set(["", "undefined", "null"]);
-export function isLogin(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  const [, ...token] = value.trim().split(/\s+/);
-  return token.length > 0 && !NO_TOKEN.has(token.join(" ").toLowerCase());
-}
+// T-859: isLogin lives in login.ts, shared with the page hook (F-63)
+export { isLogin };
 
 // F-10: how long a type whose backup had ads (or announced its own break) is left out of the chain
 export const CONTAMINATED_MS = 5000;
@@ -80,6 +76,9 @@ export const BACKUP_FETCH_TIMEOUT_MS = 8000;
 // F-39 (T-849): with earlyAdRelease off, live segments after the held ad block for the break to end on the live marker
 // (the reference script's LiveMarkerBreakEnd without EarlyAdRelease: 4)
 export const MARKER_LIVE_SEGMENTS = 4;
+// F-62 (T-869): how often the archive's playlist is read at most, and how long its last read stands in for a failed one
+export const ARCHIVE_READ_MS = 3000;
+export const ARCHIVE_STALE_MS = 20_000;
 
 export class Player {
   integrityToken = ""; //the integrity token
@@ -130,6 +129,10 @@ export class Player {
   private fastAutoplay = new FastAutoplay();
   // F-60 (T-865): the backup sessions kept across a page reload; the newest PROGRAM-DATE-TIME of the page's last playlist
   private kept = new KeptSessions();
+  // F-62 (T-869): the number the archive's first segment gets in this break (null: the archive not given in it), and
+  // the archive's last playlist read
+  private archiveBase: number | null = null;
+  private archiveRead: { url: string; text: string; at: number } | null = null;
   private pageNewest: number | null = null;
   // F-54 (T-855): the player reloaded after polls with only blank segments; when Purple last asked a reload
   private earlyReload = new EarlyReload();
@@ -334,6 +337,12 @@ export class Player {
   }
 
   private restartFor(previous: NonNullable<Player["delivered"]>, given: Given, newest: number) {
+    // F-62 (T-869): with archiveRestart (default on), a switch to or from the archive's playlist: the archive runs behind
+    // the live stream and its 10 s segments do not end where the player's last segment ended
+    if (previous.source !== given.source && (previous.source === ARCHIVE_SOURCE || given.source === ARCHIVE_SOURCE) && this.setting?.archiveRestart !== false) {
+      const into = given.source === ARCHIVE_SOURCE;
+      return { event: "archiveRestart" as const, count: into ? 1 : 0, log: into ? "archive: restart into it" : "archive: restart out of it", numbers: [previous.newest, "->", newest] };
+    }
     if (previous.source !== given.source && newest < previous.newest && this.setting?.restartOnSequenceBack !== false) {
       return { event: "sequenceRestart" as const, count: previous.newest - newest, log: "sequence back", numbers: [previous.newest, "->", newest] };
     }
@@ -394,6 +403,7 @@ export class Player {
       this.backupMarks = new WeakMap();
       this.fastAutoplay.breakOver();
       this.earlyReload.breakOver();
+      this.archiveBase = null;
       return fromPage(text);
     }
     if (over) {
@@ -470,6 +480,9 @@ export class Player {
       this.emit({ type: "backupBehind", playerType: held.type });
       this.tried(held.type, "behind");
     }
+    // F-62 (T-869): no backup without ads: the channel's live archive
+    const archive = await this.archiveFor(text, target);
+    if (archive) return archive;
 
     if (dump?.length) {
       this.freeStreamChanged(true);
@@ -653,6 +666,66 @@ export class Player {
     this.emit({ type: "earlyReload" });
     this.reload();
   }
+
+  // F-62 (T-869): with archiveFallback (default on), when no backup serves a poll of a break without ads, the channel's
+  // live archive (archive.ts): its variant by F-11, its newest segments numbered after the player's last number. The
+  // archive is looked up at the page's usher request (lookUpArchive) and again here when none is known (for the next
+  // polls). An archive whose playlist lists ads (none seen) is not given; one whose playlist is gone is dropped.
+  private async archiveFor(page: string, target: VariantTarget): Promise<Given | null> {
+    if (this.setting?.archiveFallback === false) return null;
+    const stream = this.currentStream();
+    if (!stream) return null;
+    const archive = stream.archive;
+    if (!archive) {
+      stream.findArchive(this.integrityToken);
+      return null;
+    }
+    const variant = archive.pick(target);
+    if (!variant) return null;
+    const text = await this.readArchive(variant.url);
+    if (text === "gone") {
+      stream.dropArchive();
+      return null;
+    }
+    if (!text || !isCleanBackup(text)) return null;
+    const first = this.archiveBase == null;
+    const next = (this.delivered?.newest ?? (sequenceReference(page)?.sequence ?? 0) - 1) + 1;
+    const window = archiveWindow(text, variant.url, this.archiveBase, next, this.delivered?.source === ARCHIVE_SOURCE ? this.delivered.newest : null);
+    if (!window) return null;
+    this.archiveBase = window.base;
+    if (first) this.emit({ type: "archiveUsed", quality: variant.quality });
+    return { text: window.text, source: ARCHIVE_SOURCE };
+  }
+
+  // F-62: the archive's media playlist; read again ARCHIVE_READ_MS after the last read (the player polls every 2 s, the
+  // archive adds a segment every 10 s); a failed read gives the last one for ARCHIVE_STALE_MS; 403, 404 and 410: "gone"
+  private async readArchive(url: string): Promise<string | "gone" | null> {
+    const now = Date.now();
+    const last = this.archiveRead?.url === url ? this.archiveRead : null;
+    if (last && now - last.at < ARCHIVE_READ_MS) return last.text;
+    const stale = last && now - last.at < ARCHIVE_STALE_MS ? last.text : null;
+    const abort = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = abort ? setTimeout(() => abort.abort(), BACKUP_FETCH_TIMEOUT_MS) : undefined;
+    try {
+      const response = await (abort ? this.scope.request(url, { signal: abort.signal }) : this.scope.request(url));
+      if (response.status === 403 || response.status === 404 || response.status === 410) return "gone";
+      if (!response.ok) return stale;
+      const text = await response.text();
+      this.archiveRead = { url, text, at: now };
+      return text;
+    } catch (e) {
+      this.scope.logger(e);
+      return stale;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // F-62: at the page's usher request, the channel's live archive is looked up for the breaks to come
+  lookUpArchive = () => {
+    if (this.setting?.archiveFallback === false) return;
+    this.currentStream()?.findArchive(this.integrityToken);
+  };
 
   private useBackup(type: string, variant: StreamUrl | undefined, text: string, source: string): Given {
     // F-10: autoplay and picture-by-picture (360p) are never pinned (T-802: the next midroll started on the 360p master);
@@ -862,6 +935,7 @@ export class Player {
     this.delivered = null;
     this.releaseMark = 0;
     this.backupMarks = new WeakMap();
+    this.archiveBase = null;
   }
 
   // T-407: the variant of the player's master a media playlist URL belongs to; else the quality the player reported
@@ -1026,3 +1100,5 @@ export const POLL_TURN_MS = 5000;
 const withoutQuery = (url: string) => url.split(/[?#]/)[0];
 // F-24: the source of a playlist built from the page's own (as Twitch sent it, edited, merged or blanked)
 const MAIN_SOURCE = "page";
+// F-62: the source of a playlist built from the channel's live archive
+const ARCHIVE_SOURCE = "archive";

@@ -20,10 +20,13 @@ describe("m3u8 fixtures", () => {
 
   test("the set is complete", () => {
     expect(files).toEqual([
+      "archive-fmp4.m3u8",
+      "archive-ts.m3u8",
       "backup-ads.m3u8",
       "backup-announced-break.m3u8",
       "backup-clean.m3u8",
       "backup-fmp4-other-map.m3u8",
+      "master-archive.m3u8",
       "master-avc.m3u8",
       "master-empty.m3u8",
       "master-frontpage-v1.m3u8",
@@ -48,10 +51,11 @@ describe("m3u8 fixtures", () => {
     const { manifest, warnings } = parse(fixture(`m3u8/${name}`));
     expect(warnings).toEqual([]);
     if (name.startsWith("master-")) {
-      expect(manifest.playlists?.length ?? 0).toBe(name === "master-empty.m3u8" ? 0 : name === "master-hevc.m3u8" ? 4 : 5);
+      expect(manifest.playlists?.length ?? 0).toBe(name === "master-empty.m3u8" ? 0 : name === "master-hevc.m3u8" || name === "master-archive.m3u8" ? 4 : 5);
     } else {
       expect(manifest.segments.length).toBeGreaterThan(0);
-      expect(manifest.segments.every((s: any) => s.programDateTime > 0)).toBe(true);
+      // a TS archive lists no PROGRAM-DATE-TIME (B-072)
+      if (name !== "archive-ts.m3u8") expect(manifest.segments.every((s: any) => s.programDateTime > 0)).toBe(true);
     }
   });
 

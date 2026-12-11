@@ -10,6 +10,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 
 pub const PLAYLIST_HOST: &str = "https://video-weaver.sim.hls.ttvnw.net";
 pub const SEGMENT_HOST: &str = "https://sim.j.cloudfront.hls.ttvnw.net";
+/// B-072 (F-62): the host of the archive's media playlists and segments (a cloudfront.net host on Twitch; under
+/// ttvnw.net here, so the level 2 bridge forwards it)
+pub const ARCHIVE_HOST: &str = "https://archive.sim.ttvnw.net";
+/// Stream segments per archive segment (10 s of 2 s segments, B-072).
+pub const ARCHIVE_SPAN: i64 = 5;
 
 /// One token's view of the stream.
 #[derive(Clone, Debug)]
@@ -82,6 +87,62 @@ pub fn master(scenario: &Scenario, session: u64, now_ms: i64) -> String {
         out += &format!("{PLAYLIST_HOST}/v1/playlist/{session}/{}.m3u8\n", v.name);
     }
     out
+}
+
+/// B-072 (F-62): the archive's master at usher `/vod/<id>.m3u8`: an `EXT-X-MEDIA` group per variant, `index-dvr.m3u8`
+/// media playlists on ARCHIVE_HOST.
+pub fn archive_master(scenario: &Scenario) -> String {
+    let mut out = String::from("#EXTM3U\n");
+    out += "#EXT-X-TWITCH-INFO:ORIGIN=\"s3\",B=\"false\",REGION=\"SIM\",USER-IP=\"203.0.113.1\",SERVING-ID=\"simserving\",CLUSTER=\"cloudfront_vod\",USER-COUNTRY=\"XX\",MANIFEST-CLUSTER=\"cloudfront_vod\"\n";
+    for v in &scenario.variants {
+        out += &format!("#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"{0}\",NAME=\"{0}\",AUTOSELECT=YES,DEFAULT=YES\n", v.name);
+        out += &format!(
+            "#EXT-X-STREAM-INF:BANDWIDTH={},CODECS=\"{}\",RESOLUTION={},VIDEO=\"{}\",FRAME-RATE={:.3}\n",
+            v.bandwidth, v.codecs, v.resolution, v.name, v.frame_rate
+        );
+        out += &format!("{ARCHIVE_HOST}/archive/{}/index-dvr.m3u8\n", v.name);
+    }
+    out
+}
+
+/// B-072 (F-62): the archive's media playlist at `now_ms`, as Twitch serves a broadcast's archive while it records: an
+/// `EVENT` playlist of every complete archive segment from the stream's start, the newest ending `lag` stream segments
+/// behind the clock. Archive segment `k` is stream segments 5k to 5k+4, their files joined (`archive_segment_files`),
+/// so it carries their timestamps; a discontinuity where the media loop wraps, as in the live playlists. fMP4 lists
+/// `PROGRAM-DATE-TIME` and the live `init.mp4` as `init-0.mp4`; TS lists no date-time.
+pub fn archive_media(scenario: &Scenario, v: &Variant, lag: i64, counts: Counts, epoch_ms: i64, now_ms: i64) -> String {
+    let seg = segment_ms(scenario);
+    let complete = ((newest(scenario, epoch_ms, now_ms) - lag + 1).div_euclid(ARCHIVE_SPAN)).max(0);
+    let mut out = String::from("#EXTM3U\n");
+    out += &format!("#EXT-X-VERSION:{}\n", if v.fmp4 { 6 } else { 3 });
+    out += "#EXT-X-TARGETDURATION:10\n";
+    out += &format!("#ID3-EQUIV-TDTG:{}\n", &date(now_ms)[..19]);
+    out += "#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TWITCH-ELAPSED-SECS:0.000\n";
+    out += &format!("#EXT-X-TWITCH-TOTAL-SECS:{:.3}\n", (complete * ARCHIVE_SPAN * seg) as f64 / 1000.0);
+    if v.fmp4 {
+        out += "#EXT-X-MAP:URI=\"init-0.mp4\"\n";
+    }
+    for k in 0..complete {
+        let g = k * ARCHIVE_SPAN;
+        if k > 0 && counts.live > 0 && g.rem_euclid(counts.live as i64) == 0 {
+            out += "#EXT-X-DISCONTINUITY\n";
+        }
+        if v.fmp4 {
+            out += &format!("#EXT-X-PROGRAM-DATE-TIME:{}\n", date(epoch_ms + g * seg));
+        }
+        out += &format!("#EXTINF:{:.3},\n{k}.{}\n", ARCHIVE_SPAN as f64 * scenario.segment_seconds, if v.fmp4 { "mp4" } else { "ts" });
+    }
+    out
+}
+
+/// B-072: the live files (indexes in the media loop) archive segment `<k>.ts` or `<k>.mp4` joins; None for another name.
+pub fn archive_segment_files(name: &str, counts: Counts) -> Option<Vec<u64>> {
+    let (stem, ext) = name.split_once('.')?;
+    if ext != "ts" && ext != "mp4" {
+        return None;
+    }
+    let k: i64 = stem.parse().ok()?;
+    Some((0..ARCHIVE_SPAN).map(|i| (k * ARCHIVE_SPAN + i).rem_euclid(counts.live.max(1) as i64) as u64).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -343,6 +404,7 @@ mod tests {
             playlist_delay_ms: 0,
             shared_breaks: false,
             tokens_in_break: false,
+            archive: None,
         }
     }
 
@@ -609,6 +671,36 @@ mod tests {
         assert_eq!(sequence(&after), 1128);
         assert!(listed.iter().all(|l| !l.ad));
         assert!(!after.contains("stitched"));
+    }
+
+    #[test]
+    fn the_archive_lists_every_complete_10_s_segment_lag_segments_behind_the_clock() {
+        let s = scenario(vec![], false);
+        // stream clock at 23, lag 2: segments 0 to 21 done, archive segments 0 to 3 (stream 0 to 19) complete
+        let text = archive_media(&s, &s.variants[0], 2, COUNTS, EPOCH, EPOCH + 23 * 2000 + 500);
+        assert!(text.contains("#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TWITCH-ELAPSED-SECS:0.000\n"));
+        assert!(text.contains("#EXT-X-TWITCH-TOTAL-SECS:40.000\n"));
+        assert_eq!(text.matches("#EXTINF:10.000,\n").count(), 4);
+        assert!(text.ends_with("#EXTINF:10.000,\n3.ts\n"));
+        assert!(!text.contains("PROGRAM-DATE-TIME") && !text.contains("EXT-X-MAP") && !text.contains("stitched"));
+    }
+
+    #[test]
+    fn an_fmp4_archive_lists_its_map_its_date_times_and_a_discontinuity_where_the_media_loop_wraps() {
+        let s = scenario(vec![], true);
+        // 30 live files: the loop wraps at stream segment 30, archive segment 6
+        let text = archive_media(&s, &s.variants[0], 0, COUNTS, EPOCH, EPOCH + 40 * 2000);
+        assert!(text.contains("#EXT-X-VERSION:6\n") && text.contains("#EXT-X-MAP:URI=\"init-0.mp4\"\n"));
+        assert_eq!(text.matches("#EXT-X-DISCONTINUITY\n").count(), 1);
+        assert!(text.contains(&format!("#EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:{}\n#EXTINF:10.000,\n6.mp4\n", date(EPOCH + 30 * 2000))));
+    }
+
+    #[test]
+    fn an_archive_segment_joins_five_live_files_of_the_loop() {
+        assert_eq!(archive_segment_files("7.ts", COUNTS), Some(vec![5, 6, 7, 8, 9]));
+        assert_eq!(archive_segment_files("0.mp4", COUNTS), Some(vec![0, 1, 2, 3, 4]));
+        assert_eq!(archive_segment_files("index-dvr.m3u8", COUNTS), None);
+        assert_eq!(archive_segment_files("x.ts", COUNTS), None);
     }
 
     #[test]

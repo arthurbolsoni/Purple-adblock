@@ -36,6 +36,9 @@ const logger = (...args: any[]) => debug && console.log("[Purple]:", ...args);
 let blockCsai = true;
 // F-12: the page's PlaybackAccessToken asks for popout (default on, so the userscript does it too)
 let forcePopoutToken = true;
+// F-63: logged out, the page's PlaybackAccessToken asks for embed without the device id (default on, so the userscript
+// does it too)
+let embedPageToken = true;
 // F-29: removals from a SourceBuffer with both tracks leave nothing outside the buffered range (default on, so the
 // userscript does it too)
 let widenBufferRemovals = true;
@@ -253,6 +256,7 @@ let whitelistedAt = 0;
       onIntegrity: (body) => registry.broadcast({ funcName: "setIntegrity", value: body }),
       onGqlHeaders: (headers) => registry.broadcast({ funcName: "setGqlHeaders", value: headers }),
       forcePopoutToken: () => forcePopoutToken,
+      embedPageToken: () => embedPageToken,
       blockCsai: () => blockCsai,
       onCsaiBlocked,
       blockAd: blockVodAd,
@@ -453,6 +457,7 @@ let whitelistedAt = 0;
         debug = event.data.value?.debug === true;
         blockCsai = event.data.value?.blockCsai !== false;
         forcePopoutToken = event.data.value?.forcePopoutToken !== false;
+        embedPageToken = event.data.value?.embedPageToken !== false;
         widenBufferRemovals = event.data.value?.widenBufferRemovals !== false;
         jumpBufferGaps = event.data.value?.jumpBufferGaps !== false;
         restartStuckPlayer = event.data.value?.restartStuckPlayer === true;

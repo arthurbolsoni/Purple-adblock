@@ -43,6 +43,19 @@ pub struct Scenario {
     /// also when it is read for the first time inside the break.
     #[serde(default)]
     pub tokens_in_break: bool,
+    /// B-072 (F-62): the channel's live archive: GQL's `user.videos(type: ARCHIVE)` gives it recording, usher
+    /// `/vod/<id>.m3u8` its master, and its media playlists list every complete 10 s segment (five of the stream's)
+    /// `lagSegments` stream segments behind the clock, without ads. None: no archive (an empty `videos` list).
+    #[serde(default)]
+    pub archive: Option<Archive>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Archive {
+    /// Stream segments the archive's newest segment ends behind the stream clock (B-072: a median of 4 s, 2 segments).
+    #[serde(default = "default_archive_lag")]
+    pub lag_segments: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -210,6 +223,9 @@ impl Scenario {
     }
 }
 
+fn default_archive_lag() -> u64 {
+    2
+}
 fn default_segment_seconds() -> f64 {
     2.0
 }
