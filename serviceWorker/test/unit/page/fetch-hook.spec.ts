@@ -261,9 +261,14 @@ describe("page token as embed without the device id", () => {
   };
   const playerTypes = (body: string) => [JSON.parse(body)].flat().map((op: any) => op.variables?.playerType ?? null);
 
-  const hook = (embed: boolean, popout = true) => {
+  const hook = (embed: boolean, popout = true, loggedIn = false) => {
     const original = mock(async (_input: any, _init?: any) => new Response("{}"));
-    const hooked = createFetchHook(original as any, { onIntegrity() {}, forcePopoutToken: () => popout, embedPageToken: () => embed });
+    const hooked = createFetchHook(original as any, {
+      onIntegrity() {},
+      forcePopoutToken: () => popout,
+      embedPageToken: () => embed,
+      embedPageTokenLoggedIn: () => loggedIn,
+    });
     return { original, hooked };
   };
   const sent = (original: ReturnType<typeof hook>["original"], i = 0) => original.mock.calls[i][1] as RequestInit;
@@ -299,6 +304,26 @@ describe("page token as embed without the device id", () => {
     await hooked(GQL, { method: "POST", headers: loggedOut(), body: batch });
     expect(playerTypes(sent(original).body as string)).toEqual([null, "embed", null]);
     expect(new Headers(sent(original).headers).has("X-Device-Id")).toBe(false);
+  });
+
+  // T-874 (F-64): logged in too with embedPageTokenLoggedIn; the Authorization stays
+  test("logged in with embedPageTokenLoggedIn: embed, the device id headers gone, the Authorization kept", async () => {
+    const { original, hooked } = hook(true, true, true);
+    await hooked(GQL, { method: "POST", headers: { ...fixture.headers, "Device-ID": "DEVICE_ID" }, body: single });
+    const init = sent(original);
+    expect(JSON.parse(init.body as string).variables.playerType).toBe("embed");
+    const headers = new Headers(init.headers);
+    expect(headers.has("X-Device-Id")).toBe(false);
+    expect(headers.has("Device-ID")).toBe(false);
+    expect(headers.get("Authorization")).toBe(new Headers(fixture.headers).get("Authorization"));
+    expect(headers.get("Client-Integrity")).toBe("INTEGRITY");
+  });
+
+  test("embedPageTokenLoggedIn without embedPageToken: logged in, F-12's popout", async () => {
+    const { original, hooked } = hook(false, true, true);
+    await hooked(GQL, { method: "POST", headers: fixture.headers, body: single });
+    expect(JSON.parse(sent(original).body as string).variables.playerType).toBe("popout");
+    expect(new Headers(sent(original).headers).has("X-Device-Id")).toBe(true);
   });
 
   test("logged in: F-12's popout, every header kept", async () => {

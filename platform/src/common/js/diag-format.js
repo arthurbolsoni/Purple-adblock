@@ -15,6 +15,7 @@
     blockCsai: true,
     forcePopoutToken: true,
     embedPageToken: true,
+    embedPageTokenLoggedIn: true,
     backupPlayerTypes: ["site", "popout", "frontpage", "mobile_web", "embed", "picture-by-picture"],
     lowQualityFallback: true,
     pinBackupPlayerType: true,

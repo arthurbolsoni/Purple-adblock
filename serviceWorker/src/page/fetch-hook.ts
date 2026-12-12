@@ -24,6 +24,8 @@ export type FetchHookHandlers = {
   // T-871 (F-63): while this returns true, a logged-out page's PlaybackAccessToken requests ask for an embed token
   // without the device id headers (in place of F-12's popout)
   embedPageToken?: () => boolean;
+  // T-874 (F-64): while this and embedPageToken return true, a logged-in page's requests too (the Authorization stays)
+  embedPageTokenLoggedIn?: () => boolean;
   // T-301 (F-04): requests to edge.ads.twitch.tv get an empty 200 in the page while this returns true
   blockCsai?: () => boolean;
   onCsaiBlocked?: (url: string) => void;
@@ -120,7 +122,8 @@ export function createFetchHook(original: typeof fetch, handlers: FetchHookHandl
 
     try {
       if (typeof init?.body === "string" && isTarget(input, GQL)) {
-        const embed = handlers.embedPageToken?.() === true && !isLogin(authorization(input, init));
+        const embed =
+          handlers.embedPageToken?.() === true && (!isLogin(authorization(input, init)) || handlers.embedPageTokenLoggedIn?.() === true);
         if (embed) {
           const body = embedTokenBody(init.body);
           if (body !== init.body) init = { ...init, body, headers: withoutDeviceId(input, init) };

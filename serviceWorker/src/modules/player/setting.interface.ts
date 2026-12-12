@@ -12,6 +12,8 @@ export type Setting = {
   forcePopoutToken?: boolean;
   // F-63: logged out, the page's token asked as embed without the device id headers (default on; read in the page)
   embedPageToken?: boolean;
+  // F-64: with embedPageToken, logged in too (default on; read in the page)
+  embedPageTokenLoggedIn?: boolean;
   reloadAfterAd?: boolean;
   pausePlayDelayMs?: number;
   prewarmBackups?: boolean;

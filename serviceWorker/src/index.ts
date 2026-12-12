@@ -39,6 +39,8 @@ let forcePopoutToken = true;
 // F-63: logged out, the page's PlaybackAccessToken asks for embed without the device id (default on, so the userscript
 // does it too)
 let embedPageToken = true;
+// F-64: logged in too (default on)
+let embedPageTokenLoggedIn = true;
 // F-29: removals from a SourceBuffer with both tracks leave nothing outside the buffered range (default on, so the
 // userscript does it too)
 let widenBufferRemovals = true;
@@ -257,6 +259,7 @@ let whitelistedAt = 0;
       onGqlHeaders: (headers) => registry.broadcast({ funcName: "setGqlHeaders", value: headers }),
       forcePopoutToken: () => forcePopoutToken,
       embedPageToken: () => embedPageToken,
+      embedPageTokenLoggedIn: () => embedPageTokenLoggedIn,
       blockCsai: () => blockCsai,
       onCsaiBlocked,
       blockAd: blockVodAd,
@@ -458,6 +461,7 @@ let whitelistedAt = 0;
         blockCsai = event.data.value?.blockCsai !== false;
         forcePopoutToken = event.data.value?.forcePopoutToken !== false;
         embedPageToken = event.data.value?.embedPageToken !== false;
+        embedPageTokenLoggedIn = event.data.value?.embedPageTokenLoggedIn !== false;
         widenBufferRemovals = event.data.value?.widenBufferRemovals !== false;
         jumpBufferGaps = event.data.value?.jumpBufferGaps !== false;
         restartStuckPlayer = event.data.value?.restartStuckPlayer === true;

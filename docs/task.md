@@ -1064,8 +1064,22 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - [ ] Status · F-63 · B-074 · Q-020 · seen 2026-12-11 (finding `2026-12-10-free-streams.md`, parts 10 and 12): the `embed` token without the device id had no preroll on 16 of 17 channels until 04:52, then a preroll at 7 of 7 loads from 05:35 on a channel where it had had none; `frontpage` without the device id had none there (0 of 7). Every test ran from one address. At 06:05 to 06:35 on four other channels: `embed` without the device id 9 of 53 loads with a preroll, `frontpage` without it 17 of 51, as the page asks 44 of 54 (part 13). Hourly from 06:38 to 11:48 (part 14): each channel kept its share all six hours (part 6 channel 1 at 41 of 42 loads with a preroll, the three others at 15 of 123, as the page asks 177 of 180).
 - Origin: T-871's runs.
 - What to check: the page token variants of part 12 on the same channels at other hours and days, from this address and from another one (Q-010), logged out and on an account that gets ads (Q-020).
+- 2026-12-11 (T-874): 60 channels by broadcaster status, logged out and in, three addresses: outside B-075's runs `embed` without the device id had a preroll at 0 of 221 loads from home and 2 of 52 from another network; /channel-bl had one at home and none from the other network in the same hour (B-076). Inside a run every request had one. In the evening (20:14 to 22:42, 30 other channels) 5 of 32 outside runs, three of them between 20:41 and 20:55.
 - Done when: a finding with the share of loads without a preroll per variant over at least three days; a change to F-63 (another type, or a setting for it) if the share drops.
 - Tests: level 3 (`free_stream_probe.py pagetoken --variants r12`)
+
+### T-874 Ad census across live channels by broadcaster status; the page token as `embed` without the device id logged in (F-64)
+- [x] Status · F-63 · F-64 · B-075 · B-076 · B-077 · Q-010 · Q-020 · done 2026-12-11: finding `2026-12-11-ad-census.md`. 60 channels (20 partners, 20 affiliates, 20 with neither status, from 2030 live ones) and 30 more on a second machine, logged out and logged in on a second account, from home and two other addresses, 13:31 to 18:10. Prerolls at the load: outside B-075's runs, `embed` without the device id had none in 221 loads (logged in 0 of 114); in a run every request had one (253 of 253, 19 channels). Evening round (20:12 to 22:43, 66 new channels): `embed` without the device id had a preroll at 5 of 32 logged-out loads outside runs; Purple logged in with F-64 had one in the page's playlist at 9 of 169 loads, 2.9.0 at 14 of 168. Midrolls, three rounds: the archive 43 of 43 breaks; logged in, the android, ios and `picture-by-picture` types with the login 26 of 27 (19 channels); logged out no backup served 35 of 44 (18 of 20 channels). F-64 (`embedPageTokenLoggedIn`, default on), TS-874.
+- Origin: T-873; the maintainer's request to test across Twitch by broadcaster status.
+- Done when: the finding's tables per group, login state and request; the best request per case; each that worked in Purple behind a setting or a task; docs/server updated.
+- Tests: TS-874; level 3 (`ad_census_probe.py`, `free_stream_probe.py pagetoken --variants census`, `watch --breaks 3`)
+
+### T-875 `site@ios` as a backup type
+- [ ] Status · F-35 · B-077 · seen 2026-12-11 (finding `2026-12-11-ad-census.md`, midrolls): logged in, `site@ios` with the login listed no ad through 26 of 27 midrolls, the same breaks `site@android` (already a backup, F-35) served. Not added: in every break measured it served what `site@android` served, so no break was found that it would add; its renditions were not read.
+- Origin: T-874.
+- What to check: logged in, breaks where `site@android` lists ads and `site@ios` does not; the renditions its master lists.
+- Done when: such breaks are found (then `site@ios` after `site@android` behind `androidBackups` or its own setting, with tests), or the task is closed with the count of breaks where both matched.
+- Tests: level 3 (`free_stream_probe.py watch --profile login2-copy`)
 
 ## Open decisions
 
