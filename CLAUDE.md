@@ -29,7 +29,7 @@ Recorded Twitch sessions live in `~/purple-recordings/`, never in the repo.
 | Level | What | Where |
 | --- | --- | --- |
 | 1. Unit | Purple's logic against fixtures and the in-process `FakeTwitch` | `bun test`, `cargo test` for `sim/` |
-| 2. Player + server | real player (Amazon IVS SDK) + Purple on an isolated local page, against `sim/` | Edge via nodriver; never opens twitch.tv |
+| 2. Player + server | real player (Amazon IVS SDK) + Purple on an isolated local page, against `sim/` | Edge or another Chromium via nodriver, Firefox via WebDriver BiDi; never opens twitch.tv |
 | 3. Live site | Purple on twitch.tv, using known techniques to trigger behaviors, recorder on | Edge via nodriver |
 
 Level 3 discovers, level 2 reproduces deterministically, level 1 covers the logic. Details in `docs/tests.md`.
@@ -77,6 +77,7 @@ cargo test --manifest-path sim/Cargo.toml   # sim/ tests (part of bun run check;
 cargo run --release --manifest-path sim/Cargo.toml --bin media   # synthetic media into sim/media/ (T-007)
 bun run e2e:build                           # extension build + dist/purpleadblocker.user.js for levels 2 and 3
 python e2e/run.py <L2-xx|L3-xx|all>         # levels 2 and 3; --mode extension|userscript, --repeat N, --report FILE
+python e2e/run.py level2 --browser chromium|firefox --jobs N   # every level 2 scenario on one browser, as GitHub Actions does
 ```
 
 ## Code map
@@ -94,7 +95,7 @@ python e2e/run.py <L2-xx|L3-xx|all>         # levels 2 and 3; --mode extension|u
 - `platform/src/`: content script and popup. Manifests in `platform/chromium` and `platform/firefox`. The builders copy it (without any `*.spec.ts`, `cli/files.js`); its tests are in `platform/test/`.
 - `platform/tampermonkey/`: userscript build.
 - `sim/`: Rust server reproducing Twitch's server (`src/`), scenarios (`scenarios/*.json`), synthetic media (`cargo run --bin media`, into the gitignored `media/`), the isolated player page (`page/`, `bun install && bun run build` there for the IVS SDK). `e2e/sim.py` starts it and runs the CDP `Fetch` bridge; level 2 scenarios are `e2e/scenarios/l2_*.py`.
-- `e2e/`: nodriver drivers for levels 2 and 3. `lib.py` starts Edge on a hidden desktop in extension, userscript or record mode; `recorder.js` records workers and a log from inside them (`window.__e2e`); `scenarios/` holds one module per scenario; `record.py` is the level 3 recorder (CDP `Fetch`, T-005) and `soak.py` the long runs. `firefox.py` drives Firefox through WebDriver BiDi.
+- `e2e/`: nodriver drivers for levels 2 and 3. `lib.py` starts Edge on a hidden desktop in extension, userscript or record mode; `recorder.js` records workers and a log from inside them (`window.__e2e`); `scenarios/` holds one module per scenario; `record.py` is the level 3 recorder (CDP `Fetch`, T-005) and `soak.py` the long runs. `firefox.py` drives Firefox through WebDriver BiDi, in level 2 too (`run.py --browser firefox`).
 
 ## Rules
 
@@ -110,7 +111,7 @@ python e2e/run.py <L2-xx|L3-xx|all>         # levels 2 and 3; --mode extension|u
 10. Browser tests read page state as JSON (DOM, `window.__purple`, the `sim/` request log). No screenshots unless the problem is visual.
 11. Every discovery goes to a dated file in `docs/findings/`, with the probe that produced it in `docs/findings/probes/`. Server behavior also goes to `docs/server/` (behavior, evidence level, source) before `sim/` reproduces it.
 12. Level 2 never opens twitch.tv.
-13. Tests run locally (`bun run check`, pre-commit hook). Never add a GitHub Actions workflow that runs tests, and never skip the hook with `--no-verify`.
+13. Tests run locally before every commit (`bun run check`, pre-commit hook); never skip the hook with `--no-verify`. GitHub Actions (`.github/workflows/tests.yml`) runs levels 1 and 2 at every push and pull request, level 2 on Chrome and on Firefox. Level 3 never runs there.
 
 ## Environment notes
 

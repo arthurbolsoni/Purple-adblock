@@ -1,4 +1,5 @@
-"""Level 2 and 3 scenarios. Each module has ID, TITLE, MODES and `async def run(session) -> list[Check]`;
+"""Level 2 and 3 scenarios. Each module has ID, TITLE, MODES and `async def run(session) -> list[Check]`; level 2 ones
+SECONDS, about how long a run takes (run.py level2), and SKIP when a browser cannot run them ({browser: why});
 FRESH_PROFILE = True makes run.py use a new profile for every run; DEBUG = True turns the build's `debug` setting on
 (extension mode), so Purple logs and keeps its events in window.__purple.events."""
 from dataclasses import dataclass

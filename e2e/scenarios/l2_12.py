@@ -16,6 +16,7 @@ ID = 'L2-12'
 TITLE = 'preroll on every web backup, slow playlists: time to the first backup'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 62
 WATCH = 40
 
 

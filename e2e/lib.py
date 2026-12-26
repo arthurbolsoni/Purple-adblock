@@ -241,6 +241,11 @@ class Session:
     async def navigate(self, url, tab=None):
         await (tab or self.tab).send(uc.cdp.page.navigate(url))
 
+    async def click(self, x=20, y=20):
+        """A real click on the page through CDP: the browser counts it as the viewer's activation (sound allowed)."""
+        for kind in ('mousePressed', 'mouseReleased'):
+            await self.tab.send(uc.cdp.input_.dispatch_mouse_event(type_=kind, x=x, y=y, button=uc.cdp.input_.MouseButton.LEFT, click_count=1))
+
     async def close(self):
         if self._closed:
             return

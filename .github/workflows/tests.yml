@@ -1,0 +1,68 @@
+# Levels 1 and 2 at every push and pull request (docs/tests.md, "GitHub Actions"; T-884). The pre-commit hook runs level 1
+# on the machine that commits, as before. Level 3 opens twitch.tv and never runs here.
+name: tests
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  level1:
+    name: Level 1
+    # a pull request from a branch of this repository has its push's run
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bun run check
+
+  level2:
+    name: Level 2, ${{ matrix.browser }} (${{ matrix.part }}/4)
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+        part: [1, 2, 3, 4]
+    env:
+      # the browsers of the runner's image, the releases of the week
+      PURPLE_BROWSER: /opt/google/chrome/chrome
+      PURPLE_FIREFOX: /usr/bin/firefox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: sim/media
+          key: media-${{ hashFiles('sim/src/media.rs', 'sim/src/bin/media.rs') }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: e2e/requirements.txt
+      - run: pip install -r e2e/requirements.txt && python e2e/fix_nodriver.py
+      - run: bun run e2e:build
+      - name: The simulator, its media and the player page
+        run: |
+          python -c "import sys; sys.path.insert(0, 'e2e'); import sim; sim.build()"
+          "$PURPLE_BROWSER" --version; "$PURPLE_FIREFOX" --version
+      - name: Level 2
+        run: python e2e/run.py level2 --browser ${{ matrix.browser }} --shard ${{ matrix.part }}/4 --jobs 2 --retry --logs level2-logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: level2-${{ matrix.browser }}-${{ matrix.part }}
+          path: level2-logs
+          retention-days: 14

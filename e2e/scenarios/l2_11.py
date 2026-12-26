@@ -1,6 +1,6 @@
 """L2-11: preroll whose page playlist numbers from 0 while the backups number the live sequence (B-029, B-039, T-818).
 
-sim/ scenario l2-11-preroll-from-zero: L2-02's preroll, with the page's token (popout, F-12) numbering its playlist
+sim/ scenario l2-11-preroll-from-zero: L2-02's preroll, with the page's token (embed, F-63) numbering its playlist
 from 0 at its first poll, as Twitch's preroll playlists do, and the backup tokens the live sequence. Purple plays the
 preroll on a backup; after it the page's playlist lists numbers far below the backup's. With restartOnSequenceBack
 (F-24, default on; L2_SETTINGS can turn it off) Purple restarts the player then (sequenceRestart) and the video plays
@@ -17,6 +17,7 @@ ID = 'L2-11'
 TITLE = 'preroll whose page playlist numbers from 0, backups from the live sequence'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 87
 WATCH = 65  # the preroll runs for the first 16 s of the page token's timeline
 
 

@@ -4,8 +4,8 @@ sim/ scenario l2-15-merge-page-dated-earlier: a midroll of 12 segments on every 
 segments after its first poll, a backup token at its own first poll (sim/ `breaksSooner`), so each backup Purple asks
 during the page's break lists live segments up to the moment it was asked and ad segments from there: none is clean,
 and Purple gives the page's playlist with its ad segments replaced by the backups' (E5). The backup types are `site`
-and `embed` (SETTINGS; a `popout` backup would be the page's own type in sim/). The
-page's token (popout, F-12) dates each segment 1.5 s earlier than the backup tokens (B-057). The merge matches an ad
+and `popout` (SETTINGS; an `embed` backup would be the page's own type in sim/). The
+page's token (embed, F-63) dates each segment 1.5 s earlier than the backup tokens (B-057). The merge matches an ad
 segment with the backup's segment of its live number (F-27's alignByLiveSequence, the default): no live segment comes
 twice. By date-time (before T-836's fix) the nearest backup segment was the one before, the one the player had just
 fetched: it fetched it again, wrote its audio over itself and appended its video again, and the audio and video buffers
@@ -25,9 +25,10 @@ ID = 'L2-15'
 TITLE = 'midroll merged from backups with the page playlist dated earlier'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 98
 WATCH = 75  # the page's break runs from 30 to 54 s after its first poll
 # the backup types of this run, under whatever L2_SETTINGS adds
-SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False}
+SETTINGS = {'backupPlayerTypes': ['site', 'popout'], 'lowQualityFallback': False}
 SCENARIO = 'l2-15-merge-page-dated-earlier'
 
 

@@ -55,13 +55,6 @@ class Watch:
         return [m for w in self.state['workers'] or [] for m in w.get('messages') or [] if m.get('from') == 'worker' and m.get('type') == 'pause']
 
 
-async def click(session, x=20, y=20):
-    """A real click on the page through CDP: the browser counts it as the viewer's activation (sound allowed)."""
-    import nodriver.cdp.input_ as cdp_input
-    for kind in ('mousePressed', 'mouseReleased'):
-        await session.tab.send(cdp_input.dispatch_mouse_event(type_=kind, x=x, y=y, button=cdp_input.MouseButton.LEFT, click_count=1))
-
-
 # one video sample: the <video>'s state, and buffer and latency from the IVS player's own readings (window.__player)
 VIDEO_SAMPLE = "(() => { const v = document.querySelector('video'), p = window.__player; return v && { readyState: v.readyState, currentTime: Math.round(v.currentTime * 10) / 10, paused: v.paused, muted: v.muted, buffer: p ? Math.round(p.getBufferDuration() * 10) / 10 : null, latency: p ? Math.round(p.getLiveLatency() * 10) / 10 : null, lowLatency: p ? p.isLiveLowLatency() : null } })()"
 

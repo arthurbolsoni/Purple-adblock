@@ -23,15 +23,17 @@ ID = 'L2-17'
 TITLE = 'reload after polls with only blank segments, sound kept across it'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 103
 WATCH = 80  # the first preroll is cut by the reload at about 8 s; the second runs 28 s from the new session's first poll
-SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False}
+# embedPageToken off: sim/ answers embed with an error here, and the page asks its own token as popout (F-12)
+SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False, 'embedPageToken': False}
 SCENARIO = 'l2-17-preroll-backup-errors'
 AUTO = '{"default":"auto"}'
 
 
 async def start(session):
     await session.tab.sleep(1)
-    await level2.click(session)
+    await session.click()
     await session.tab.evaluate(f"localStorage.setItem('video-quality', {json.dumps(AUTO)})")
 
 

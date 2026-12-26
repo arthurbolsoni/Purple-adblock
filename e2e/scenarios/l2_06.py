@@ -3,6 +3,8 @@
 sim/ scenario l2-06-hevc: one HEVC variant in fMP4 with init.mp4; a preroll on the page's token, frontpage live. The
 video plays with no page error; no ad segment, no ad init segment, reaches sim/.
 """
+import sys
+
 from scenarios import Check
 from scenarios import level2
 
@@ -10,7 +12,10 @@ ID = 'L2-06'
 TITLE = 'HEVC in fMP4 with EXT-X-MAP'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 42
 WATCH = 40
+# neither Chrome nor Brave has HEVC in Media Source on Linux: the player stops with "No playable format"
+SKIP = {'chromium': 'no HEVC in Media Source on Linux'} if sys.platform == 'linux' else {}
 
 
 async def run(session):

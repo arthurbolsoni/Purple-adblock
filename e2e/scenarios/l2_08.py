@@ -10,6 +10,7 @@ ID = 'L2-08'
 TITLE = 'L2-02 to L2-05 without Purple (control)'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 154
 RUNS = (('l2-02-preroll', 30, ''), ('l2-03-midroll', 50, ''), ('l2-04-all-backups-ads', 30, ''), ('l2-05-csai', 20, '&csai=1'))
 
 

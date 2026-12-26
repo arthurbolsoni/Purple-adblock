@@ -1,6 +1,6 @@
 """L2-14: the page's playlist numbering the stream further ahead after the break (B-054, T-826).
 
-sim/ scenario l2-14-page-renumbered-after-break: L2-13's midroll, with the page's token (popout, F-12) numbering the
+sim/ scenario l2-14-page-renumbered-after-break: L2-13's midroll, with the page's token (embed, F-63) numbering the
 stream 4 further ahead once the break is over, as on /channel-d on 2026-10-31. Purple gives the page's playlist back
 untouched after the break (rule 3), and it lists the last segments the player got from the backup under the numbers
 after its last. With restartOnRepeat (F-28, the default) Purple restarts the player then (segmentRepeat) and the audio
@@ -20,6 +20,7 @@ ID = 'L2-14'
 TITLE = "page playlist numbered further ahead after the break"
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 92
 WATCH = 70  # the break runs from 30 to 46 s after the first poll
 SCENARIO = 'l2-14-page-renumbered-after-break'
 

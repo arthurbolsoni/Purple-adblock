@@ -26,6 +26,7 @@ ID = 'L2-19'
 TITLE = 'ad requests from a video on demand page answered in the page'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 62
 WATCH = 12
 MARK = 'l2-19'
 EDGE = f'https://edge.ads.twitch.tv/ads?bp=preroll&e2e={MARK}'

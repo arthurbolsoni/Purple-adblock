@@ -1,6 +1,6 @@
 {
   "id": "L2-14",
-  "description": "L2-13's midroll, with the page's token (popout, F-12) numbering the stream 4 further ahead once the break is over (B-054), as on /channel-d on 2026-10-31: its playlist after the break lists the segments the player got from the backup under the numbers after its last",
+  "description": "L2-13's midroll, with the page's token (embed, F-63) numbering the stream 4 further ahead once the break is over (B-054), as on /channel-d on 2026-10-31: its playlist after the break lists the segments the player got from the backup under the numbers after its last",
   "channel": "simchannel",
   "variants": [
     {
@@ -35,7 +35,7 @@
     "site": {
       "breaks": true
     },
-    "popout": {
+    "embed": {
       "breaks": true,
       "ahead": 2,
       "earlierMs": 1000,

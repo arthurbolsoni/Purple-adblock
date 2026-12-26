@@ -45,12 +45,11 @@ Phases run in order. Inside a phase, the "Depends on" column says what must come
 ### T-003 Local checks before every commit
 - [x] Status · done 2026-10-04: a commit with a failing test was blocked by the hook (exit 1, HEAD unchanged)
 - Files: `.githooks/pre-commit` (new), `package.json`, `.gitattributes`
-- Tests run on this machine, not on GitHub Actions (the account's Actions minutes are limited). No workflow runs tests.
+- Tests run on this machine. Since T-884 GitHub Actions runs them too.
 - Done when:
   - `bun run check` runs every local check (`bun test` now; `cargo test` for `sim/` joins it with T-006);
   - `.githooks/pre-commit` runs `bun run check`; `bun run hooks:install` sets `core.hooksPath` to `.githooks` (once per clone);
-  - a failing test blocks the commit;
-  - no workflow in `.github/workflows` runs tests.
+  - a failing test blocks the commit.
 - Tests: TS-003
 
 ### T-010 Properties and models of Purple's protocols
@@ -1124,11 +1123,27 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - Tests: TS-881, L2-26 (`sim/` `blockMs`), `docs/findings/probes/flow_change_mark_probe.ts`, `av_content_probe.py run --turns own --under`
 
 ### T-882 Level 2 scenarios whose break the page no longer gets
-- [ ] Status · F-12 · F-63 · open: L2-14 fails on `main`, before T-881 too: its break is on `popout`, the page's token before F-63 (T-871); the page asks `embed` now, whose playlists have no break there, so nothing is blocked and the checks of the break fail. With `L2_SETTINGS='{"embedPageToken": false}'` it passes (Brave 158, 2026-12-26). The same `playerTypes`, not run: the scenarios of L2-02, L2-03 (L2-16 uses it), L2-06, L2-09, L2-10, L2-11 and L2-13.
+- [x] Status · F-12 · F-63 · done 2026-12-26: 14 of the 25 scenarios failed on 2.11.0 (Brave 158): the page asks `embed` since F-63 (T-871), and they gave its break, numbers or dates to `popout`, or failed `embed`. L2-02, 03, 06, 09, 10, 11, 13, 14, 15, 21 and 24 have the page's break on `embed` now; L2-07, 17 and 20, where `embed` is the type that fails, turn `embedPageToken` off; L2-01 expects `embed`. Two depended on where the polls fall in a segment and failed on Firefox alone: L2-13 reads the buffers' ends at the end of the run, as L2-14, and L2-21 turns `holdBackupTokens` off. L2-06 is skipped on Chromium on Linux (no HEVC in Media Source).
 - Origin: 2026-12-26, the baseline for L2-26.
-- What to check: whether each scenario's break goes to `embed` too, or the scenario turns `embedPageToken` off because the page's type is what it tests.
-- Done when: every level 2 scenario passes with the defaults of today.
-- Tests: `python e2e/run.py all` (level 2)
+- Tests: `python e2e/run.py level2`
+
+### T-883 Level 2 on Firefox
+- [x] Status · done 2026-12-26: `e2e/run.py --browser firefox`. `e2e/sim.py` answers Twitch's hosts from `sim/` through BiDi's network interception, the player worker's requests and their bodies included; `e2e/firefox.py` `launch_level2` leaves only 127.0.0.1 reachable. The 26 scenarios pass on Firefox 162 on Linux.
+- Origin: the maintainer, 2026-12-26: level 2 on Chrome and on Firefox.
+- Tests: `python e2e/run.py level2 --browser firefox`
+
+### T-884 Levels 1 and 2 on GitHub Actions
+- [x] Status · done 2026-12-26 (first run: 51 scenarios passed on Chrome 158 and Firefox 161, one skipped, none at a second attempt, 12 minutes with nothing cached): `.github/workflows/tests.yml` at every push to a branch and on pull requests from forks: `bun run check`, and `e2e/run.py level2` on Chrome and Firefox in four parts each. Read access to the code only, no secret, every action pinned to a commit. The repository is public, so its runs take no minutes from the account (the reason of T-003 not to have them). The pre-commit hook stays, now executable in the repository: git skipped it in a clone on Linux or macOS.
+- Origin: the maintainer, 2026-12-26.
+- Files: `.github/workflows/tests.yml`, `.github/actions/setup/action.yml`, `e2e/run.py`, `e2e/fix_nodriver.py`
+- Tests: TS-884
+
+### T-885 No live stream when Twitch refuses the page's `embed` token
+- [ ] Status · F-63 · F-64 · B-015 · open: the page's token request is asked as `embed` only (`page/fetch-hook.ts`), and nothing asks again when the answer has no token. In `sim/`, with `embed` answered with an error, the page's player does not load (L2-07 and L2-17 on 2.11.0, 2026-12-26). Not seen on twitch.tv; the reference script reports server errors for `embed` (B-015). Those scenarios run with `embedPageToken` off since T-882, so none covers it.
+- Origin: 2026-12-26, T-882.
+- What to check: the request as the page made it, sent when the answer for `embed` has no `streamPlaybackAccessToken`; reading the answer only from a clone (rule 4).
+- Done when: with `embed` refused the live stream plays, in level 1 and in L2-07 with the defaults.
+- Tests: level 1 (`page/fetch-hook.spec.ts`), L2-07
 
 ## Open decisions
 

@@ -20,6 +20,7 @@ ID = 'L2-22'
 TITLE = 'a 240 s midroll with no clean backup: the player keeps polling (T-864)'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 368
 SCENARIO = 'l2-22-long-midroll-all-ads'
 SEGMENT = 2
 BREAK_AT, BREAK_SEGMENTS, HOLD = 15, 120, 0

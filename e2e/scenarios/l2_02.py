@@ -1,6 +1,6 @@
 """L2-02: SSAI preroll (B-007, B-008, B-026; F-02 to F-14).
 
-sim/ scenario l2-02-preroll: the page's token (popout, T-408) and new site and popout tokens get an 8-segment preroll
+sim/ scenario l2-02-preroll: the page's token (embed, F-63) and new site and embed tokens get an 8-segment preroll
 from their first poll; frontpage and the rest play live. No ad segment may reach sim/ (the player got none from the
 network); Purple handles the break with a backup or blank segments; the video plays once the break is over.
 """
@@ -11,6 +11,7 @@ ID = 'L2-02'
 TITLE = 'SSAI preroll on the isolated page'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 62
 WATCH = 40
 
 

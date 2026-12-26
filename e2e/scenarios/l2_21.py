@@ -1,9 +1,9 @@
 """L2-21: every backup with ads at the page's midroll, one backup's own ad over before the page's (F-59, T-863).
 
-sim/ scenario l2-21-held-backup-ends-first: a midroll of 12 segments on every token. The page's token (popout, F-12)
+sim/ scenario l2-21-held-backup-ends-first: a midroll of 12 segments on every token. The page's token (embed, F-63)
 gets it 15 segments after its first poll; every backup token is 8 segments into it at its own first poll, so a backup
 lists ad segments for its first 4 segments and only live segments after them, while the page's break goes on. The
-backup types are `site` and `embed` (SETTINGS), without autoplay (`lowQualityFallback` off): no type is clean when
+backup types are `site` and `popout` (SETTINGS), without autoplay (`lowQualityFallback` off): no type is clean when
 first read, and Purple gives blank segments (F-14). With `recheckHeldBackups` (F-59, on by default and in SETTINGS) the backups found with
 ads are read again on their playlists at the polls where no type is clean, and the first one read twice without ads
 whose newest segment moved is served (`heldBackupServed`). Run again with L2_SETTINGS='{"recheckHeldBackups": false}'
@@ -22,8 +22,12 @@ ID = 'L2-21'
 TITLE = 'every backup with ads, one held backup clean before the page (F-59)'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 98
 WATCH = 75  # the page's break runs from 30 to 54 s after its first poll
-SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False, 'recheckHeldBackups': True}
+# holdBackupTokens off (F-40): on, F-10's read every 5 s has the held token too, and whether it or F-59's read finds it clean
+# first is a matter of where in a segment the polls fall (Brave the one, Firefox the other, 2026-12-26). Off, F-10 reads the
+# new tokens, each with its own ad, and only F-59 reads the first one again
+SETTINGS = {'backupPlayerTypes': ['site', 'popout'], 'lowQualityFallback': False, 'recheckHeldBackups': True, 'holdBackupTokens': False}
 SCENARIO = 'l2-21-held-backup-ends-first'
 
 

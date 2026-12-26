@@ -1,0 +1,23 @@
+# What levels 1 and 2 share (.github/workflows/tests.yml): Bun and the packages, ffmpeg, and the Rust build and synthetic
+# media of sim/, kept between runs.
+name: setup
+description: Bun, ffmpeg and sim/
+runs:
+  using: composite
+  steps:
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version: 1.4.5
+    - run: bun install --frozen-lockfile
+      shell: bash
+    # sim/'s media (T-007) is encoded with it, and Firefox on Linux decodes H.264 with its libavcodec
+    - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      shell: bash
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          sim/target
+        key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('sim/Cargo.lock', 'sim/src/**') }}
+        restore-keys: cargo-${{ runner.os }}-${{ github.job }}-

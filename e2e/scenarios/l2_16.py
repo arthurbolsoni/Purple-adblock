@@ -1,6 +1,6 @@
 """L2-16: the page recoveries F-44 and F-45 against faults the isolated page injects (T-851).
 
-sim/ scenario l2-03-midroll: an 8-segment midroll 30 s after the token's first poll, on site and popout; the other
+sim/ scenario l2-03-midroll: an 8-segment midroll 30 s after the token's first poll, on site and embed; the other
 types play live, so Purple gives the player a backup. The page has a React root like Twitch's (react=1), so Purple's
 page finds the player and its <video> (page/player-reload.ts). One run per fault (sim/page/index.html):
 - nudge: 2 s into the break the <video> stops (playbackRate 0) and reads readyState 1 with media ahead. F-44 moves it
@@ -20,6 +20,7 @@ ID = 'L2-16'
 TITLE = 'page recoveries F-44 and F-45 against injected faults'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 249
 WATCH = 75  # the break runs from 30 to 46 s after the first poll; F-45 watches 40 ticks of 600 ms after it
 EXPECTED = {'nudge': ('decoderNudge', 'seek'), 'wedge': ('wedge', 'pausePlay'), 'wedge-reload': ('wedgeReload', 'reload')}
 

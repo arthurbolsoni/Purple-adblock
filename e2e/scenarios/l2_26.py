@@ -27,6 +27,7 @@ ID = 'L2-26'
 TITLE = "the stitch at a break's end marked in place of a restart (F-65, T-881)"
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 271
 WATCH = 62  # the break runs from 30 to 46 s after the first poll, its block is released 4 s later
 RUNS = {
     'mark': ('l2-26-block-one-ahead', {}),

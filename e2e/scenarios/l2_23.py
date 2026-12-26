@@ -13,6 +13,7 @@ ID = 'L2-23'
 TITLE = "the midroll of /channel-br with no clean backup: the player keeps polling (T-864)"
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 355
 SCENARIO = 'l2-23-channel-br-midroll'
 BREAK_AT, BREAK_SEGMENTS, HOLD = 15, 85, 57
 WATCH = (BREAK_AT + BREAK_SEGMENTS) * l2_22.SEGMENT + HOLD + 75

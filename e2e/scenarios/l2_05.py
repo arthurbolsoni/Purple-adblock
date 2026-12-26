@@ -11,6 +11,7 @@ ID = 'L2-05'
 TITLE = 'CSAI slot: markers over live segments and the client-side ad request'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 47
 WATCH = 25
 
 

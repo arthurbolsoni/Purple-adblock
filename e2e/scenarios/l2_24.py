@@ -29,6 +29,7 @@ ID = 'L2-24'
 TITLE = 'a page loaded again inside a break: the kept backup sessions serve it (F-60, T-865)'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 233
 SCENARIO = 'l2-24-reload-in-break'
 SEGMENT = 2
 BREAK_AT, BREAK_SEGMENTS = 12, 30
@@ -58,12 +59,12 @@ async def two_pages(session, settings):
 
 
 def second_page(w):
-    """sim/'s view of the second page: its usher time (the first `site` session RELOAD seconds or more after the first
-    page's; Purple's backup tokens of type `site` come in between), the sessions created from then on (type, inside the
+    """sim/'s view of the second page: its usher time (the first `embed` session RELOAD seconds or more after the first
+    page's; Purple's backup tokens of type `embed` come in between), the sessions created from then on (type, inside the
     break) and the token requests from then on."""
     ushers = [e for e in w.requests(path='/api/') if e.get('session') is not None]
-    sites = [e for e in ushers if e.get('playerType') == 'site']
-    later = [e for e in sites if sites and e['at'] >= sites[0]['at'] + RELOAD * 1000]
+    pages = [e for e in ushers if e.get('playerType') == 'embed']  # the page's type (F-63)
+    later = [e for e in pages if pages and e['at'] >= pages[0]['at'] + RELOAD * 1000]
     if not later:
         return None, [], []
     start = later[0]['at']

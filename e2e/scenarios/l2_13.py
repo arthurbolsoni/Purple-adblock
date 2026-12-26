@@ -1,6 +1,6 @@
 """L2-13: midroll with a page playlist that dates its segments earlier than the backups' (B-057, T-826).
 
-sim/ scenario l2-13-page-dated-earlier: L2-10's midroll, with the page's token (popout, F-12) numbering the stream 2
+sim/ scenario l2-13-page-dated-earlier: L2-10's midroll, with the page's token (embed, F-63) numbering the stream 2
 segments ahead of the live sequence (B-054) and dating each segment 1 s earlier than the backup tokens (B-057). With
 alignByLiveSequence (F-27, the default) F-23 numbers the backup by EXT-X-TWITCH-LIVE-SEQUENCE: at the switch the player
 gets the live segment after the last it fetched. With it off (L2_SETTINGS {"alignByLiveSequence": false}) F-23 numbers
@@ -21,6 +21,7 @@ ID = 'L2-13'
 TITLE = 'midroll with a page playlist dated earlier than the backups'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 87
 WATCH = 65  # the break runs from 30 to 46 s after the first poll
 SCENARIO = 'l2-13-page-dated-earlier'
 LIVE = re.compile(r'^/v1/segment/(\d+)/([^/]+)/live/(\d+)\.(?:ts|m4s|mp4)$')
@@ -68,10 +69,11 @@ async def run(session):
     requests = live_requests(w.log)
     repeated = again(requests)
     lag = lags(w.state.get('mse') or [])
-    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None,
+    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None, 'lagTailMin': min(lag[-20:], default=None),
               'shifts': [e.get('count') for e in w.events('sequenceShifted')], 'backups': [e.get('playerType') for e in w.events('backupUsed')][:10],
               'longestStill': longest_still(w.samples[5:]), 'requests': [r[1:] for r in requests][-40:]}
-    apart = bool(lag) and min(lag) < -1.0
+    # at the end of the run, as L2-14: Firefox's two buffers are a second apart for a moment between their appends
+    apart = bool(lag) and min(lag[-20:]) < -1.0
     return level2.base_checks(w) + [
         Check('no ad segment requested from sim/', not w.ad_segments_requested(), {'ads': w.ad_segments_requested()[:5]}),
         Check('the break handled with a backup', bool(w.events('backupUsed')), detail),

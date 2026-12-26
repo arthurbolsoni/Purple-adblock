@@ -23,6 +23,7 @@ ID = 'L2-25'
 TITLE = 'a 60 s midroll with no clean backup: the archive plays through it (F-62)'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 172
 SCENARIO = 'l2-25-archive-in-break'
 SEGMENT = 2
 BREAK_AT, BREAK_SEGMENTS = 15, 30

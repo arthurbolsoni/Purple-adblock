@@ -1,7 +1,7 @@
 """L2-03: SSAI midroll inside a clean stream (B-028, B-035; F-02 to F-15).
 
 sim/ scenario l2-03-midroll: an 8-segment midroll titled with a 10-digit number, 30 s after the token's first poll;
-site and popout tokens get it, frontpage and the rest play live. No ad segment reaches the player from sim/ and the
+site and embed tokens get it, frontpage and the rest play live. No ad segment reaches the player from sim/ and the
 video plays after the break. E6 at the break's edges (F-15) is off by default since T-809 (F-21): no pause from the
 worker; with {"pausePlayOnBreaks": true} in L2_SETTINGS, a pause and play at both edges, the <video> reacting each time.
 """
@@ -15,6 +15,7 @@ ID = 'L2-03'
 TITLE = 'SSAI midroll inside a clean stream'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 87
 WATCH = 65  # the break runs from 30 to 46 s after the first poll
 
 

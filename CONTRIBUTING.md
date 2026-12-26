@@ -39,7 +39,8 @@ bun run hooks:install   # once per clone: the pre-commit hook runs `bun run chec
 | `bun run build` | the worker, `dist/purple-adblock-<version>-<platform>.zip` for Chromium and Firefox, and the userscript |
 | `bun run dev` | the worker with sourcemaps and unpacked extensions in `dist/purple-adblock-<platform>/` |
 | `bun run e2e:build` | the unpacked extensions and `dist/purpleadblocker.user.js`, used by levels 2 and 3 |
-| `python e2e/run.py <L2-xx\|L3-xx>` | one level 2 or 3 scenario; `--mode extension\|userscript\|sim`, `--repeat N`, `--report FILE` |
+| `python e2e/run.py <L2-xx\|L3-xx>` | one level 2 or 3 scenario; `--mode extension\|userscript\|sim`, `--browser firefox` (level 2), `--repeat N`, `--report FILE` |
+| `python e2e/run.py level2 --jobs 3` | every level 2 scenario, three at a time; `--browser firefox` on Firefox (`PURPLE_FIREFOX`) |
 | `python e2e/soak.py <session> --mode extension --debug --minutes N` | a long watch of live channels on twitch.tv, recorded under `~/purple-recordings/` |
 
 ## Loading a local build
@@ -53,7 +54,7 @@ With the `debug` setting on, the worker logs to the console and keeps its events
 | Level | What | Where |
 | --- | --- | --- |
 | 1. Unit and integration | Purple's logic against fixtures and the in-process `FakeTwitch` | `bun test`; `cargo test` for `sim/` |
-| 2. Player and server | the real player (Amazon IVS SDK) with Purple on an isolated local page, against `sim/`, which reproduces Twitch's server | Edge through nodriver; never opens twitch.tv |
+| 2. Player and server | the real player (Amazon IVS SDK) with Purple on an isolated local page, against `sim/`, which reproduces Twitch's server | Edge or another Chromium through nodriver, Firefox through WebDriver BiDi; never opens twitch.tv |
 | 3. Live site | Purple on twitch.tv, with the recorder on | Edge through nodriver |
 
 Level 3 finds behaviors, level 2 reproduces them, level 1 covers the logic. Fixtures, harness, scenarios and the task to test matrix: [docs/tests.md](docs/tests.md).
@@ -74,7 +75,7 @@ Levels 2 and 3 use the Edge profile `~/nodriver/profile-edge-purple`, kept for t
 10. A finished task is ticked in [docs/task.md](docs/task.md), and [docs/feat.md](docs/feat.md) is updated when behavior changes.
 11. A discovery goes to a dated file in [docs/findings/](docs/findings/README.md), with the probe that produced it in `docs/findings/probes/`. Twitch server behavior also goes to [docs/server/](docs/server/README.md) (behavior, evidence level, source) before `sim/` reproduces it.
 12. Browser tests read page state as JSON (DOM, `window.__purple`, the `sim/` request log); screenshots only when the problem is visual.
-13. Tests run locally (`bun run check` and the pre-commit hook). No GitHub Actions workflow runs tests, and commits never skip the hook with `--no-verify`.
+13. Tests run locally before every commit (`bun run check` and the pre-commit hook), and commits never skip the hook with `--no-verify`. GitHub Actions ([tests.yml](.github/workflows/tests.yml)) runs levels 1 and 2 at every push and pull request, level 2 on Chrome and on Firefox; level 3 never runs there.
 14. Code reads like the code around it: its naming, indentation, comment density and idioms. There is no formatter; line endings follow `.gitattributes`.
 
 ## Commits and pull requests

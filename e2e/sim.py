@@ -1,4 +1,5 @@
-"""Level 2 glue (T-009): the sim/ server process and the CDP Fetch bridge that answers Twitch's hostnames from it.
+"""Level 2 glue (T-009): the sim/ server process and the bridge that answers Twitch's hostnames from it, CDP Fetch on
+Chromium and WebDriver BiDi's network interception on Firefox (T-883).
 
 The isolated page (sim/page/index.html) is served by sim/ on 127.0.0.1. Every request from the page or its workers to
 `*.twitch.tv`, `*.ttvnw.net` or `*.live-video.net` is paused by Fetch at the request stage and forwarded to sim/ with
@@ -16,8 +17,9 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
-from urllib.parse import urlsplit
+from urllib.parse import urldefrag, urlsplit
 
+import firefox
 import lib
 
 cdp = lib.uc.cdp
@@ -53,7 +55,8 @@ class Sim:
         self.bridged = []  # (method, url, status) of every request answered through the bridge
         self.errors = []
         self.cancelled = []  # URLs the page cancelled before the answer reached it (not an error)
-        self.bridges = []  # (tab, handler) of each bridge, removed by unbridge
+        self.bridges = []  # (tab, handler) of each bridge on Chromium, removed by unbridge
+        self.intercepts = []  # (firefox.Firefox, intercept, data collector) of each bridge on Firefox
 
     def call(self, method, path, body=None):
         request = urllib.request.Request(self.base + path, data=body, method=method)
@@ -84,6 +87,8 @@ class Sim:
 
     async def bridge(self, tab):
         """Fetch on the tab (its workers included): Twitch's hosts answered from sim/, every other request continued."""
+        if isinstance(tab, firefox.Tab):
+            return await self.bridge_firefox(tab.browser)
         loop = asyncio.get_running_loop()
         tasks = set()
 
@@ -120,6 +125,57 @@ class Sim:
         self.bridges.append((tab, on_paused))
         await tab.send(cdp.fetch.enable(patterns=[cdp.fetch.RequestPattern(url_pattern=p, request_stage=cdp.fetch.RequestStage.REQUEST) for p in PATTERNS]))
 
+    async def bridge_firefox(self, browser):
+        """The same through BiDi: every request of the browser, its workers' too, held before it is sent; Twitch's hosts
+        answered from sim/, the others continued. The body of a request is not in its event: a data collector has it."""
+        loop = asyncio.get_running_loop()
+        tasks = set()
+
+        async def body_of(request):
+            if request['method'] in ('GET', 'HEAD', 'OPTIONS') or not request.get('bodySize'):
+                return None
+            data = (await browser.send('network.getData', {'dataType': 'request', 'request': request['request']}))['bytes']
+            return base64.b64decode(data['value']) if data['type'] == 'base64' else data['value'].encode('utf-8')
+
+        async def answer(request):
+            # BiDi gives the URL with its fragment (Purple asks gql.twitch.tv/gql#origin=twilight); CDP and the server do not
+            url, held = urldefrag(request['url']).url, {'request': request['request']}
+            host = urlsplit(url).hostname or ''
+            try:
+                if not any(host == h or host.endswith('.' + h) for h in TWITCH_HOSTS):
+                    await browser.send('network.continueRequest', held)
+                    return
+                body = await body_of(request)
+                headers = {h['name']: h['value'].get('value', '') for h in request['headers']}
+                status, answered, data = await loop.run_in_executor(None, self.forward, request['method'], url, headers, body)
+                self.bridged.append((request['method'], url, status))
+                entries = [{'name': k, 'value': {'type': 'string', 'value': v}} for k, v in answered.items() if k.lower() not in ('content-length', 'connection', 'transfer-encoding', 'date')]
+                await browser.send('network.provideResponse', {**held, 'statusCode': status, 'reasonPhrase': 'sim', 'headers': entries,
+                                                               'body': {'type': 'base64', 'value': base64.b64encode(data).decode()}})
+            except Exception as error:
+                # cancelled by the page while sim/ answered it, or the browser closing: nothing is waiting for the answer
+                if 'no such request' in str(error) or isinstance(error, ConnectionError):
+                    self.cancelled.append(url)
+                    return
+                self.errors.append(f'{url[:120]}: {error}'[:300])
+                try:
+                    await browser.send('network.failRequest', held)
+                except Exception:
+                    pass
+
+        def on_request(event):
+            if not event.get('isBlocked'):
+                return
+            task = asyncio.ensure_future(answer(event['request']))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        browser.handlers['network.beforeRequestSent'] = on_request
+        collector = (await browser.send('network.addDataCollector', {'dataTypes': ['request'], 'maxEncodedDataSize': 1_000_000}))['collector']
+        await browser.send('session.subscribe', {'events': ['network.beforeRequestSent']})
+        intercept = (await browser.send('network.addIntercept', {'phases': ['beforeRequestSent']}))['intercept']
+        self.intercepts.append((browser, intercept, collector))
+
     async def unbridge(self):
         """Removes the bridge's handlers and Fetch: a tab bridged again for the next sim/ run (L2-08 runs four on one
         tab) would otherwise also answer from this one, stopped by then, and the page would not load."""
@@ -130,6 +186,14 @@ class Sim:
             except Exception:
                 pass
         self.bridges.clear()
+        for browser, intercept, collector in self.intercepts:
+            try:
+                await browser.send('network.removeIntercept', {'intercept': intercept})
+                await browser.send('network.removeDataCollector', {'collector': collector})
+            except Exception:
+                pass
+            browser.handlers.pop('network.beforeRequestSent', None)
+        self.intercepts.clear()
 
 
 @asynccontextmanager

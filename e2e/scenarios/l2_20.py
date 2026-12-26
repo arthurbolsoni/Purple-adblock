@@ -28,9 +28,10 @@ ID = 'L2-20'
 TITLE = 'player played again after a pause the viewer did not make'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 450
 RELOAD_WATCH = 80  # as L2-17: the session after the reload has its own preroll
 HIDDEN_WATCH = 4
-RELOAD_SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False}
+RELOAD_SETTINGS = {'backupPlayerTypes': ['site', 'embed'], 'lowQualityFallback': False, 'embedPageToken': False}  # as L2-17
 
 # the player creates its <video> after the page's load: wait for it to play (15 s at most)
 WAIT_PLAYING = """const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -82,7 +83,7 @@ async def reload_runs(session, base):
 
         async def start(session):
             await session.tab.sleep(1)
-            await level2.click(session)
+            await session.click()
 
         w = await level2.watch(session, 'l2-17-preroll-backup-errors', RELOAD_WATCH, extra='&react=1&reloadPause=1&sound=1', at_start=start)
         react = w.page.get('react') or []

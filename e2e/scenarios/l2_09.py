@@ -17,6 +17,7 @@ ID = 'L2-09'
 TITLE = 'midroll handled with a backup 3 segments behind the main playlist'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 87
 WATCH = 65  # the break runs from 30 to 46 s after the first poll
 SCENARIO = 'l2-09-backup-behind'
 # sim/'s live segment URIs: /v1/segment/<session>/<variant>/live/<global segment>.<ext>
@@ -74,7 +75,7 @@ async def run(session):
         Check('the break handled with a backup', bool(w.events('backupUsed')), detail),
         # T-815: a sim/ build older than the scenario's `lag` serves the backups on the stream clock. Since F-25 (T-820)
         # a backup behind the player's newest number is skipped when one after it is ahead (`backupBehind`; here the
-        # popout backup, which has no lag): either shows the lag
+        # embed backup, which has no lag): either shows the lag
         Check('a backup behind the main playlist: the first one delivered, or skipped by F-25 (sim/ applies the lag)',
               scenario != SCENARIO or (bool(at_switch) and at_switch['backup'][1] < at_switch['main'][1]) or bool(w.events('backupBehind')),
               {'switch': at_switch, 'behind': sorted({e.get('playerType') for e in w.events('backupBehind')})},

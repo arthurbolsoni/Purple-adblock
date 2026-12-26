@@ -1,5 +1,5 @@
-"""Firefox for level 3 checks (T-111) and soaks (T-829): WebDriver BiDi over the browser's own remote port, no driver
-binary.
+"""Firefox for level 2 (T-883), level 3 checks (T-111) and soaks (T-829): WebDriver BiDi over the browser's own remote
+port, no driver binary.
 
 Firefox runs on a new temporary profile (user.js: no first-run pages, telemetry or updates, media muted) with
 --remote-debugging-port: on Windows on a hidden desktop (lib.HiddenDesktop), elsewhere headless. The executable is
@@ -9,6 +9,8 @@ needed), adds e2e/recorder.js as a preload script (script.addPreloadScript: befo
 as Page.addScriptToEvaluateOnNewDocument does on Edge) and reads page state with script.evaluate. A run's settings reach
 the page through SETTINGS_PRELOAD. `tab` has the two
 methods lib.read and lib.wait_for use (evaluate, sleep), so e2e/soak.py drives Firefox with the same page scripts.
+Level 2 (launch_level2): no add-on, the isolated page loads Purple's bundle itself as on Chromium, and every host but
+127.0.0.1 is unreachable (SIM_PREFS), so a request the bridge of e2e/sim.py does not answer fails.
 Nothing here touches the dedicated Edge profiles.
 """
 import asyncio
@@ -59,6 +61,15 @@ PREFS = {
 }
 
 
+# level 2: every request but the ones to 127.0.0.1 goes to a proxy nobody listens on (lib.SIM_HOST_RULES on Chromium)
+SIM_PREFS = {
+    'network.proxy.type': 1,
+    'network.proxy.http': '127.0.0.1', 'network.proxy.http_port': 9,
+    'network.proxy.ssl': '127.0.0.1', 'network.proxy.ssl_port': 9,
+    'network.proxy.no_proxies_on': '127.0.0.1',
+}
+
+
 class Tab:
     """What lib.read and lib.wait_for need from a tab, on the session's browsing context."""
 
@@ -87,16 +98,19 @@ class Firefox:
         self.tab = Tab(self)
         self.console = []  # the page's console warnings and errors and its uncaught errors (log.entryAdded), until taken
         self.pending = {}  # command id -> future of its answer
+        self.handlers = {}  # BiDi event -> what gets its params (the bridge of e2e/sim.py)
+        self.observations = []  # as lib.Session: level 3's notes on Twitch's server, none in level 2
         # every message is read as it comes, also between commands: unread events would stop the connection from
         # reading the browser's keepalive answers (2026-11-07: closed after a 60 s wait with console events queued)
         self.reader = asyncio.ensure_future(self._read())
 
     @classmethod
-    async def launch(cls, build=BUILD, visible=False, settings=None, env=None, audio=False, preloads=(), profile=None):
+    async def launch(cls, build=BUILD, visible=False, settings=None, env=None, audio=False, preloads=(), profile=None, extra_prefs=None):
         """`settings`: values the page gets as if they were stored (SETTINGS_PRELOAD), e.g. {'debug': True}. `env`:
         extra environment variables for the browser, e.g. MOZ_LOG and MOZ_LOG_FILE (outside Windows). `audio`: sound on
         (muted otherwise). `preloads`: more function declarations run before any page script, ahead of the recorder.
-        `profile`: a directory kept after the run (LOGIN_PROFILE); a new temporary one by default, deleted at close."""
+        `profile`: a directory kept after the run (LOGIN_PROFILE); a new temporary one by default, deleted at close.
+        `extra_prefs`: over PREFS."""
         keep = profile is not None
         if keep:
             profile = os.path.abspath(profile)
@@ -105,7 +119,7 @@ class Firefox:
             profile = tempfile.mkdtemp(prefix='purple-e2e-firefox-')
         # PURPLE_FIREFOX_PREFS: a JSON object of prefs over PREFS, e.g. {"media.autoplay.default": 1} (sound only after
         # the viewer's activation, T-856)
-        prefs = {**PREFS, **json.loads(os.environ.get('PURPLE_FIREFOX_PREFS') or '{}')}
+        prefs = {**PREFS, **(extra_prefs or {}), **json.loads(os.environ.get('PURPLE_FIREFOX_PREFS') or '{}')}
         with open(os.path.join(profile, 'user.js'), 'w', encoding='utf-8') as f:
             for key, value in prefs.items():
                 if audio and key == 'media.volume_scale':
@@ -139,12 +153,17 @@ class Firefox:
         return self
 
     async def _read(self):
-        """Answers go to their command; events are dropped, but for the console's warnings and errors (`console`)."""
+        """Answers go to their command; events are dropped, but for the console's warnings and errors (`console`) and the
+        ones in `handlers`."""
         try:
             async for raw in self.ws:
                 message = json.loads(raw)
                 if message.get('method') == 'log.entryAdded':
                     self._console(message['params'])
+                    continue
+                handler = self.handlers.get(message.get('method'))
+                if handler:
+                    handler(message['params'])
                     continue
                 future = self.pending.pop(message.get('id'), None)
                 if future and not future.done():
@@ -187,6 +206,12 @@ class Firefox:
     async def navigate(self, url, wait='none'):
         await self.send('browsingContext.navigate', {'context': self.context, 'url': url, 'wait': wait})
 
+    async def click(self, x=20, y=20):
+        """A real click on the page: the browser counts it as the viewer's activation (sound allowed)."""
+        await self.send('input.performActions', {'context': self.context, 'actions': [{
+            'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+            'actions': [{'type': 'pointerMove', 'x': x, 'y': y}, {'type': 'pointerDown', 'button': 0}, {'type': 'pointerUp', 'button': 0}]}]})
+
     async def read(self, expression):
         """The value of a JSON-serializable expression in the page (None on a page error)."""
         result = await self.send('script.evaluate', {'expression': f'JSON.stringify({expression})', 'target': {'context': self.context},
@@ -217,3 +242,8 @@ class Firefox:
             self.desktop.close()
         if not self.keep_profile:
             shutil.rmtree(self.profile, ignore_errors=True)
+
+
+async def launch_level2(visible=False):
+    """A Firefox for one level 2 scenario: `tab`, `navigate`, `click`, `observations` and `close`, as lib.Session."""
+    return await Firefox.launch(build=None, visible=visible, extra_prefs=SIM_PREFS)

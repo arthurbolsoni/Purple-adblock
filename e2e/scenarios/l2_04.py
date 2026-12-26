@@ -11,6 +11,7 @@ ID = 'L2-04'
 TITLE = 'every backup playerType returns ads'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 62
 WATCH = 40
 
 

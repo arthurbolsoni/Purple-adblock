@@ -1,6 +1,6 @@
 """L2-10: midroll handled with backups that number the stream lower than the page's playlist (B-054, T-817).
 
-sim/ scenario l2-10-page-numbered-ahead: L2-03's midroll, with the page's token (popout, F-12) numbering the stream 2
+sim/ scenario l2-10-page-numbered-ahead: L2-03's midroll, with the page's token (embed, F-63) numbering the stream 2
 segments ahead of the backups, as the page's playlist does after a few stitched midrolls in a load. No ad segment
 reaches the player, Purple plays the break on a backup, and the video plays after it. With alignBackupSequence on
 (F-23, the default; L2_SETTINGS can turn it off), the first backup playlist the player gets lists a number past the
@@ -19,6 +19,7 @@ ID = 'L2-10'
 TITLE = 'midroll handled with backups numbered lower than the page playlist'
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 87
 WATCH = 65  # the break runs from 30 to 46 s after the first poll
 SCENARIO = 'l2-10-page-numbered-ahead'
 SESSION = re.compile(r'/v1/segment/(\d+)/')

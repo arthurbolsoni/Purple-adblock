@@ -27,6 +27,7 @@ ID = 'L2-18'
 TITLE = "window.Worker kept as Purple's against a later worker hook"
 MODES = ('sim',)
 FRESH_PROFILE = True
+SECONDS = 124
 WATCH = 20
 TNS_COMMIT = '4b30ed4dc7cfc3588fc0ccff44f10e1640254c85'
 TNS_FILES = ('app.js', 'patch_amazonworker.js')
