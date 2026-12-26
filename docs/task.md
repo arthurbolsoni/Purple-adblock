@@ -1081,6 +1081,20 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - Done when: such breaks are found (then `site@ios` after `site@android` behind `androidBackups` or its own setting, with tests), or the task is closed with the count of breaks where both matched.
 - Tests: level 3 (`free_stream_probe.py watch --profile login2-copy`)
 
+### T-876 Audio desync after midrolls served by the home types, on 2.10.0 (#114)
+- [ ] Status · F-25 · F-28 · F-38 · F-43 · T-860 · open: seen in one viewer's log, the cause not found ([finding](findings/2026-12-26-desync-after-home-backups.md)). Two stitched midrolls on `/channel-cu` (Firefox 162, TS, 1080p60), each served to its end by `channel_home_live` or `dashboard`, then F-28's restart (`segmentRepeat`, 1) at F-38's release; 2 s later the audio's buffered end was 0.04 s after the video's in the first and 0.58 s before it in the second; a new `load` 19 s after each. Not T-839's holes: no still, no `gapJump`.
+- Origin: issue #114, a second viewer's comment of 2026-12-24.
+- What to check: on Firefox, a TS channel, midrolls with the home types first (`backupPlayerTypes`) against `homeBackups` off: each SourceBuffer's appends and buffered ends through the break and for 30 s after it (`av_buffer_probe.py`), the live number of each segment fetched (`time_order_probe.py`); the same with `earlyAdRelease` off. A new log from a build with T-877.
+- Proposed for the log: `avsync` also 2 s after the break's source changes, and again 10 s after a reading over 0.5 s.
+- Done when: the cause is in the finding, with a fix that has a failing test first if it is Purple's.
+- Tests: soak (Firefox), level 1 once the path is known
+
+### T-877 Backup types and the live archive missing from the diagnostic log
+- [x] Status · F-31 · F-35 · F-41 · F-43 · F-62 · done 2026-12-26: Purple's, in the log only (no effect on blocking). The log's list of backup types did not have `channel_home_live`, `dashboard` and `autoplay~anon`, so a break one of them served had no `backupTry` line for it and no `backup` on `breakEnd`, and their failed requests no name; F-62's events had no line. Now every type Purple asks by default is named, a break the archive served says `backup=archive`, and its restarts are `restart why=archiveIn` and `archiveOut`.
+- Origin: T-876's log.
+- Done when: a test asks the log for every type of `backupPlayerTypes()`.
+- Tests: TS-877
+
 ## Open decisions
 
 - E12 (proxy): the servers went offline in 2023 (#79) and the worker does not read `toggleProxy` or `proxyUrl`. Either bring back the proxy path with a user-provided URL or keep only the UI.

@@ -4,6 +4,9 @@
 import { StreamType } from "./interface/stream.enum";
 
 export const ANONYMOUS = "~anon";
+// F-43 (T-850): the playerTypes of the channel home page's player and the creator dashboard's (the reference script,
+// from TTV-AB), after `site`
+export const HOME_BACKUP_TYPES: string[] = ["channel_home_live", "dashboard"];
 
 export function tokenParams(type: string): { playerType: string; platform: string; anonymous: boolean } {
   const anonymous = type.endsWith(ANONYMOUS);

@@ -2,6 +2,7 @@
 // break state and from its own watchers of the main <video>, on a fake clock.
 import { describe, expect, test } from "bun:test";
 import { join } from "path";
+import { Player } from "../../../src/modules/player/player";
 import { AD_UI, Diagnostics, PLAYER_ERROR, channelFromPath, playerBuild, sanitizeEntry, type DiagEntry } from "../../../src/page/diagnostics";
 import { FakeClock } from "../../harness/clock";
 import { createMediaPage, ranges, type FakeVideo, type MediaPage } from "../../harness/media-page";
@@ -745,6 +746,42 @@ describe("backup attempts in a break", () => {
       ["backupTry", "info", { backup: "site", outcome: "clean", ms: 2500 }],
     ]);
     expect(page.entries("breakEnd")[0].data).toMatchObject({ tried: 3, firstCleanMs: 2500 });
+  });
+
+  // T-877 (#114): the log of a 2.10.0 viewer had two breaks served at 1080p60 with no backup named
+  test("every type Purple asks by default is named: the home types (F-43), autoplay~anon (F-41), the android ones (F-35)", () => {
+    const scope = { gqlHeaders: { Authorization: "OAuth x" }, logger: () => {}, postMessage: () => {} };
+    const types = new Player(scope as any).backupPlayerTypes();
+    expect(types).toEqual(expect.arrayContaining(["channel_home_live", "dashboard", "autoplay~anon", "site@android"]));
+    for (const type of types) {
+      const page = createMediaPage();
+      const w = {};
+      page.diagnostics.adState(w, true, { kind: "stitched" });
+      page.diagnostics.workerEvent(w, event("backupTried", { playerType: type, outcome: "clean" }));
+      page.diagnostics.workerEvent(w, event("backupUsed", { playerType: type, quality: "1080p60" }));
+      page.diagnostics.workerEvent(w, event("requestFailed", { what: "playlist", status: 404, playerType: type }));
+      page.diagnostics.adState(w, false);
+      expect(shape(page.entries("backupTry"))).toEqual([["backupTry", "info", { backup: type, outcome: "clean", ms: 0 }]]);
+      expect(page.entries("breakEnd")[0].data).toMatchObject({ backup: type, quality: "1080p60", tried: 1 });
+      expect(page.entries("request")[0].data).toEqual({ what: "playlist", status: 404, backup: type });
+    }
+  });
+
+  test("a break the live archive served (F-62): backup=archive, and a restart line into it and out of it", () => {
+    const page = createMediaPage();
+    const w = {};
+    page.diagnostics.adState(w, true, { kind: "stitched" });
+    page.diagnostics.workerEvent(w, event("backupUsed", { playerType: "site", quality: "720p60" }));
+    page.diagnostics.workerEvent(w, event("archiveUsed", { quality: "1080p60" }));
+    page.diagnostics.workerEvent(w, event("archiveRestart", { count: 1 }));
+    page.clock.advance(20_000);
+    page.diagnostics.workerEvent(w, event("archiveRestart", { count: 0 }));
+    page.diagnostics.adState(w, false);
+    expect(shape(page.entries("restart"))).toEqual([
+      ["restart", "info", { why: "archiveIn" }],
+      ["restart", "info", { why: "archiveOut" }],
+    ]);
+    expect(page.entries("breakEnd")[0].data).toMatchObject({ backup: "archive", quality: "1080p60", restarts: 2 });
   });
 
   test("no clean playlist in the break: no firstCleanMs", () => {

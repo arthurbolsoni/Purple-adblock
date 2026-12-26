@@ -13,7 +13,7 @@ import { FastAutoplay } from "./fast-autoplay";
 import { EARLY_RELOAD_POLLS, EarlyReload, podLength } from "./early-reload";
 import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, sequenceShift, shiftSequence, type SequenceReference } from "./sequence";
 import { parseVariants } from "../stream/master";
-import { ANONYMOUS, tokenParams } from "../stream/backup-type";
+import { ANONYMOUS, HOME_BACKUP_TYPES, tokenParams } from "../stream/backup-type";
 import { KeptSessions, newestDate } from "../stream/kept-sessions";
 import { archiveWindow } from "./archive";
 import { eventsOn, type BackupOutcome, type PurpleEvent, type WorkerContext } from "../../scope";
@@ -40,9 +40,8 @@ const ANDROID_SITE = `${StreamType.SITE}@android`;
 const ANDROID_PICTURE = `${StreamType.PICTURE}@android`;
 export const ANDROID_BACKUP_TYPES: string[] = [ANDROID_SITE, ANDROID_PICTURE];
 
-// F-43 (T-850): the playerTypes of the channel home page's player and the creator dashboard's (the reference script,
-// from TTV-AB), after `site`
-export const HOME_BACKUP_TYPES: string[] = ["channel_home_live", "dashboard"];
+// F-43 (T-850)
+export { HOME_BACKUP_TYPES };
 // F-41 (T-848): `autoplay` (android) asked without the viewer's Authorization; logged in, the one token that gave live
 // segments through most breaks of the afternoon of 2026-12-06 when asked before them (8 of 11, B-065)
 export const ANONYMOUS_AUTOPLAY = `${StreamType.AUTOPLAY}${ANONYMOUS}`;

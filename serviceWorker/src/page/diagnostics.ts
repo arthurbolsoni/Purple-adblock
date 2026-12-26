@@ -14,6 +14,7 @@
 // return or throw what it does, and every handler runs in a guard; the first failure inside it becomes one `error`
 // entry (where "diagnostics"). With `diagnostics` false nothing is posted and the watchers stop.
 import { AUDIO, VIDEO } from "./buffer-removal";
+import { ANONYMOUS, HOME_BACKUP_TYPES } from "../modules/stream/backup-type";
 import { StreamType } from "../modules/stream/interface/stream.enum";
 
 export type DiagLevel = "info" | "warn" | "error";
@@ -59,8 +60,11 @@ const codecs: Check = (value) => {
 };
 // Twitch's quality names (160p30 to 1080p60, audio_only), without " (source)"
 const QUALITY = /^(?:[0-9]{3,4}p[0-9]{0,3}|audio_only|chunked)$/;
-// F-35: the backup types asked with platform android
-const BACKUPS = [...(Object.values(StreamType) as string[]), `${StreamType.SITE}@android`, `${StreamType.PICTURE}@android`];
+// what served a break the live archive did (F-62): not a backup type, only breakEnd's `backup`
+const ARCHIVE = "archive";
+// every type Purple asks (a type left out here has no backupTry line and no name in breakEnd, T-877): the plain ones,
+// F-35's asked with platform android, F-43's home types, F-41's autoplay without the login
+const BACKUPS = [...(Object.values(StreamType) as string[]), `${StreamType.SITE}@android`, `${StreamType.PICTURE}@android`, ...HOME_BACKUP_TYPES, `${StreamType.AUTOPLAY}${ANONYMOUS}`];
 const httpStatus: Check = (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999 ? value : undefined);
 // seconds with a sign, 2 decimals
 const offset: Check = (value) => (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 3600 ? Math.round(value * 100) / 100 || 0 : undefined);
@@ -71,7 +75,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   breakEnd: {
     result: oneOf("blocked", "passed"),
     seconds,
-    backup: oneOf(...BACKUPS),
+    backup: oneOf(...BACKUPS, ARCHIVE),
     quality: matching(QUALITY),
     replaced: count,
     blanked: count,
@@ -81,7 +85,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   },
   adPassed: { via: oneOf("segments", "ui"), segments: count },
   stall: { track: oneOf("video", "audio", "both", "unknown"), seconds, purple: flag, hidden: flag },
-  restart: { why: oneOf("sequenceBack", "segmentRepeat", "stuck", "afterBlank", "decoderNudge", "wedge", "wedgeReload", "resumeReload", "resumeFocus", "resumeHidden"), count },
+  restart: { why: oneOf("sequenceBack", "segmentRepeat", "stuck", "afterBlank", "archiveIn", "archiveOut", "decoderNudge", "wedge", "wedgeReload", "resumeReload", "resumeFocus", "resumeHidden"), count },
   decode: {
     codec: codecs,
     width: count,
@@ -374,6 +378,28 @@ export class Diagnostics {
             current.quality = qualityName(event.quality);
           }
           return;
+        // F-62 (T-877): the live archive serves the break; its first playlist in the break names its quality
+        case "archiveUsed":
+          if (current) {
+            current.backup = ARCHIVE;
+            current.quality = qualityName(event.quality);
+          }
+          return;
+        // the restart into the archive (count 1; without archiveUsed when the break already had it: its quality is then
+        // not known) and out of it (0)
+        case "archiveRestart": {
+          const into = event.count === 1;
+          this.purpleAt = this.now();
+          if (current) {
+            current.restarts++;
+            if (into && current.backup !== ARCHIVE) {
+              current.backup = ARCHIVE;
+              current.quality = undefined;
+            }
+          }
+          this.scheduleAv("restart");
+          return this.add("restart", "info", { why: into ? "archiveIn" : "archiveOut" }, channel);
+        }
         case "segmentsReplaced":
           if (current) current.replaced += Number(count(event.count) ?? 0);
           return;
