@@ -24,7 +24,7 @@ const tagNumber = (lines: string[], tag: string): number | null => {
   const value = line ? Number(line.trim().slice(tag.length)) : NaN;
   return Number.isInteger(value) ? value : null;
 };
-const mediaSequence = (lines: string[]): number | null => tagNumber(lines, MEDIA_SEQUENCE);
+export const mediaSequence = (lines: string[]): number | null => tagNumber(lines, MEDIA_SEQUENCE);
 
 // F-24: the last number the player can fetch from a playlist, prefetch URIs included (it fetches them as soon as they
 // are listed): MEDIA-SEQUENCE + segments + EXT-X-TWITCH-PREFETCH lines - 1. null without MEDIA-SEQUENCE.

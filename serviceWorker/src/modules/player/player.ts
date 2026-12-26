@@ -12,6 +12,7 @@ import { scrubAdMarkup } from "./ad-markup";
 import { FastAutoplay } from "./fast-autoplay";
 import { EARLY_RELOAD_POLLS, EarlyReload, podLength } from "./early-reload";
 import { liveNumberAt, newestLiveContent, newestNumber, sequenceReference, sequenceShift, shiftSequence, type SequenceReference } from "./sequence";
+import { StitchMarks } from "./stitch-marks";
 import { parseVariants } from "../stream/master";
 import { ANONYMOUS, HOME_BACKUP_TYPES, tokenParams } from "../stream/backup-type";
 import { KeptSessions, newestDate } from "../stream/kept-sessions";
@@ -48,6 +49,9 @@ export const ANONYMOUS_AUTOPLAY = `${StreamType.AUTOPLAY}${ANONYMOUS}`;
 // F-59 (T-863): the held backups read again at one poll, and how long each read may take (the poll waits for them)
 export const HELD_RECHECK_MAX = 4;
 export const HELD_RECHECK_TIMEOUT_MS = 3000;
+// F-65 (T-881): how many live segments again a mark is for (each is shown again, 2 s); with more the player is
+// restarted, as F-28 does
+export const STITCH_AGAIN_MAX = 1;
 // F-59: the 360p types; the others list the source quality
 const LOW_QUALITY_TYPES = new Set<string>([StreamType.AUTOPLAY, ANONYMOUS_AUTOPLAY, StreamType.PICTURE, ANDROID_PICTURE]);
 
@@ -111,6 +115,9 @@ export class Player {
   // restart (T-833: the player waits past the last number it had, so a playlist that ends below it does not move it
   // back) and the newest live segment the player has (T-832: across playlists, the page's blanked or merged ones too)
   private delivered: { source: string; newest: number; newestLive: number | null } | null = null;
+  // F-65 (T-881): what the player downloaded, and whether the stitch marked now was told (stitchMarked)
+  private stitches = new StitchMarks();
+  private stitchTold = false;
   // T-831: the polls take their turns, so what each gives and records follows the order the player asked
   private polling: Promise<unknown> = Promise.resolve();
   // F-30 (T-605): whether the main playlist is in a break Purple blocks right now; the page is told when it changes
@@ -185,6 +192,7 @@ export class Player {
   setIntegrityToken = (integrityToken: string) => this.integrityToken = integrityToken;
 
   pauseAndPlay = async () => {
+    this.stitches.restarted(); // F-65
     this.pause();
     const delay = this.pausePlayDelay();
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
@@ -251,12 +259,15 @@ export class Player {
     const turn = (async () => {
       await this.waitFor(before);
       const given = await this.playlistFor(text, url);
-      const restarted = this.followSequence(given);
+      const { marked, tooMany } = this.markStitch(given, text, url);
+      const restarted = this.followSequence(given, marked != null, tooMany);
       this.afterBlank(given, restarted);
       if (given.adsLeft) this.notePassedAds(given.adsLeft.text, url, given.adsLeft.indexes);
       this.noteClean(given);
       this.reportKept();
-      return this.forPlayer(given.text);
+      const out = this.forPlayer(marked != null && !restarted ? marked : given.text);
+      this.withMarks(() => this.stitches.given(out, url));
+      return out;
     })();
     this.polling = turn.catch(() => {});
     return turn;
@@ -280,6 +291,38 @@ export class Player {
     clearTimeout(timer);
   }
 
+  // F-65 (T-881): with markStitches (default on), the playlist with an EXT-X-DISCONTINUITY where the player goes on in
+  // a flow that numbers the stream differently (stitch-marks.ts), told once per stitch; null when there is nothing to
+  // mark. A playlist that goes out as Twitch sent it is never marked (rule 3): F-28 restarts the player there.
+  // `tooMany`: the live segments again when they are over STITCH_AGAIN_MAX, for a restart (F-28, unless it is off)
+  private markStitch(given: Given, sent: string, url: string): { marked: string | null; tooMany: number } {
+    const marked = given.text === sent ? null : this.withMarks(() => this.stitches.mark(given.text, url));
+    const tooMany = marked && marked.again > STITCH_AGAIN_MAX && this.setting?.restartOnRepeat !== false ? marked.again : 0;
+    if (!marked || tooMany) {
+      this.stitchTold = false;
+      return { marked: null, tooMany };
+    }
+    if (!this.stitchTold) this.emit({ type: "stitchMarked", count: marked.again });
+    this.stitchTold = true;
+    return { marked: marked.text, tooMany: 0 };
+  }
+
+  // F-65: a request of the player
+  asked = (url: string) => {
+    this.withMarks(() => this.stitches.downloaded(url));
+  };
+
+  // F-65: nothing with the setting off; a failure of the marks leaves the playlist and the request as they are (rule 5)
+  private withMarks<T>(use: () => T): T | null {
+    if (this.setting?.markStitches === false) return null;
+    try {
+      return use();
+    } catch (e) {
+      this.scope.logger(e);
+      return null;
+    }
+  }
+
   // F-24 (T-818): the player asks for the number after the last segment it fetched. When the playlist it gets now comes
   // from another source than the last one and lists nothing up to that one's newest number (after a pre-roll the
   // page's playlist numbers from 0, B-029, while the backups number from the live sequence), it would wait for numbers
@@ -295,14 +338,18 @@ export class Player {
   // T-833: the player asks for the number after the last one it had, also when a playlist ends below it (a backup's
   // playlist from a node behind, B-048): the newest number given is kept until a restart, and a playlist adds to the
   // live segments the player has only with the numbers past it
-  private followSequence(given: Given): boolean {
+  // F-65: a `marked` playlist needs no F-28, and the live segments the player has are counted from it again; `tooMany`
+  // live segments again by what the player downloaded restart it also when the playlists given do not show them
+  private followSequence(given: Given, marked = false, tooMany = 0): boolean {
     const newest = newestNumber(given.text);
     if (newest == null) return false;
     const previous = this.delivered;
-    const restart = previous ? this.restartFor(previous, given, newest) : null;
+    const found = previous ? this.restartFor(previous, given, newest) : null;
+    const again = previous && tooMany ? { event: "segmentRepeat" as const, count: tooMany, log: "segment again", numbers: [previous.newest, "->", newest] } : null;
+    const restart = found && found.event !== "segmentRepeat" ? found : marked ? null : again ?? found;
     const after = !previous || restart ? null : previous.newest;
-    const own = given.newestLive ? given.newestLive(after) : after == null || newest > after ? liveNumberAt(given.text, newest) : null;
-    const carried = !previous || restart || previous.newestLive == null ? own : own == null ? previous.newestLive : Math.max(previous.newestLive, own);
+    const own = marked ? liveNumberAt(given.text, newest) : given.newestLive ? given.newestLive(after) : after == null || newest > after ? liveNumberAt(given.text, newest) : null;
+    const carried = !previous || restart || marked || previous.newestLive == null ? own : own == null ? previous.newestLive : Math.max(previous.newestLive, own);
     this.delivered = { source: given.source, newest: after == null ? newest : Math.max(after, newest), newestLive: carried };
     if (!restart) return false;
     this.scope.logger(restart.log, ...restart.numbers);
@@ -940,6 +987,7 @@ export class Player {
     this.pageSequence = null;
     this.sequenceShifts.clear();
     this.delivered = null;
+    this.stitches.restarted();
     this.releaseMark = 0;
     this.backupMarks = new WeakMap();
     this.archiveBase = null;

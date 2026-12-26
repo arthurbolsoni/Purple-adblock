@@ -1,7 +1,7 @@
 // Worker pipeline as it runs inside the Twitch player worker (bootstrapWorker on a fake scope), against FakeTwitch.
 // Characterizes Purple 2.6.7: usher -> channel, media playlist -> ad check -> backup by playerType (E3, E4),
 // merge by PROGRAM-DATE-TIME (E5), picture-by-picture capture (E10), pause/play on ad state changes (E6).
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Parser } from "m3u8-parser";
 import { silenceConsole } from "../harness/console";
 import { fixture } from "../harness/fixtures";
@@ -9,7 +9,8 @@ import { createWorkerScope, type WorkerHarness } from "../harness/worker-scope";
 import { FakeTwitch, sigFor, tokenFor } from "../harness/fake-twitch";
 import { StreamType } from "../../src/modules/stream/interface/stream.enum";
 import { stripAdDateranges } from "../../src/modules/player/m3u8";
-import { HELD_RECHECK_MAX, PENDING_TOKENS_MS } from "../../src/modules/player/player";
+import { StitchMarks } from "../../src/modules/player/stitch-marks";
+import { HELD_RECHECK_MAX, PENDING_TOKENS_MS, STITCH_AGAIN_MAX } from "../../src/modules/player/player";
 import { scrubAdMarkup } from "../../src/modules/player/ad-markup";
 
 silenceConsole();
@@ -1670,6 +1671,170 @@ describe("player restart when it would get a segment again", () => {
     );
 
     expect(pauses).toBe(0);
+  });
+});
+
+// F-65 (T-881, #114): with markStitches, an EXT-X-DISCONTINUITY in place of F-28's pause and play. The player here asks
+// for the number after its last one through the hooked fetch, as twitch.tv's does
+describe("the stitch marked in place of a restart (markStitches)", () => {
+  const SEGMENTS = "https://edge.j.cloudfront.hls.ttvnw.net/v1/segment/";
+  const MARK = "#EXT-X-DISCONTINUITY";
+  const T0 = Date.parse("2026-12-26T17:00:00.000Z");
+  const iso = (live: number) => new Date(T0 + live * 2000).toISOString();
+  const segment = (name: string, live: number, title = "live") => [`#EXT-X-PROGRAM-DATE-TIME:${iso(live)}`, `#EXTINF:2.000,${title}`, `${SEGMENTS}${name}-${live}.ts`];
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const head = (first: number, live: number | null) => ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6", `#EXT-X-MEDIA-SEQUENCE:${first}`, ...(live == null ? [] : [`#EXT-X-TWITCH-LIVE-SEQUENCE:${live}`])];
+  const flow = (name: string, from: number, to: number, ahead = 0) => [...head(from + ahead, from), ...range(from, to).flatMap((n) => segment(name, n))].join("\n");
+  // a midroll over live 108 to 110, with one ad segment more: the page then numbers the stream one further ahead (B-054)
+  const ads = (count: number) => [
+    `#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="${iso(108)}",DURATION=6.000`,
+    `#EXT-X-DATERANGE:ID="source-1",CLASS="twitch-stream-source",START-DATE="${iso(108)}",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="Amazon|AD"`,
+    MARK,
+    ...range(0, count - 1).flatMap((i) => segment("ad", 108 + Math.min(i, 2.9), "Amazon|AD")),
+  ];
+  const inBreak = [...head(100, 100), ...range(100, 107).flatMap((n) => segment("page", n)), ...ads(3)].join("\n");
+  // Twitch holds the ad block in front of the live segments (B-066): Purple gives this one without it (F-38). `ahead`:
+  // its ad segments past the 3 live ones it covers
+  const held = (to: number, ahead = 1) => [...head(108, null), ...ads(3 + ahead), `#EXT-X-DATERANGE:ID="live-1",CLASS="twitch-stream-source",START-DATE="${iso(111)}",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="live"`, MARK, "#EXT-X-TWITCH-LIVE-SEQUENCE:111", ...range(111, to).flatMap((n) => segment("page", n))].join("\n");
+
+  const run = async (settings: Record<string, unknown>, polls: { page: string; backup?: string }[]) => {
+    const worker = createWorkerScope(undefined, { productDefaults: true });
+    worker.twitch.master("channel", masterFor(""));
+    worker.send("setSettings", { whitelist: [], toggleProxy: false, proxyUrl: "", debug: true, backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, homeBackups: false, androidBackups: false, archiveFallback: false, prewarmAtLoad: false, ...settings });
+    worker.twitch.mediaPlaylist(MAIN, ...polls.map((p) => p.page));
+    worker.twitch.mediaPlaylist(FRONTPAGE, ...polls.flatMap((p) => (p.backup ? [p.backup] : [])));
+    await worker.text(USHER);
+    worker.player.currentStream().setStreamAccess(masterFor("frontpage-"), StreamType.FRONTPAGE);
+    worker.player.currentStream().createStreamAccess = async () => {};
+    const pauses = () => worker.posted.filter((m) => m.type === "pause").length;
+    const out: string[] = [], got: string[] = [];
+    let last = -1;
+    for (let i = 0; i < polls.length; i++) {
+      const before = pauses(), text = await worker.text(MAIN);
+      out.push(text);
+      if (pauses() > before) last = -1; // it starts over
+      let number = Number(/MEDIA-SEQUENCE:(\d+)/.exec(text)![1]), marked = false;
+      const segments = text.split("\n").flatMap((line) => {
+        if (line === MARK) marked = true;
+        if (line.startsWith("#") || !line) return [];
+        const one = { number: number++, uri: line, marked };
+        marked = false;
+        return [one];
+      });
+      for (const s of last < 0 ? segments.slice(-1) : segments.filter((x) => x.number > last)) {
+        got.push((s.marked ? "| " : "") + s.uri.split("/").pop()!.replace(".ts", ""));
+        last = s.number;
+        await worker.fetch(s.uri);
+      }
+    }
+    const events = (type: string) => worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === type).map((m) => m.event.count);
+    return { out, got, pauses: pauses(), marks: events("stitchMarked"), repeats: events("segmentRepeat") };
+  };
+  const midroll = [
+    { page: flow("page", 100, 107) },
+    { page: inBreak, backup: flow("backup", 103, 110) },
+    { page: inBreak, backup: flow("backup", 104, 111) },
+    { page: inBreak, backup: flow("backup", 107, 114) },
+    { page: held(114) },
+    { page: held(115) },
+  ];
+
+  test("without the setting: on", async () => {
+    expect(await run({}, midroll)).toMatchObject({ marks: [1], repeats: [], pauses: 0 });
+  });
+
+  test("off: the restart at the break's end, no mark", async () => {
+    const { out, pauses, marks, repeats } = await run({ markStitches: false }, midroll);
+
+    expect(repeats).toEqual([1]);
+    expect(pauses).toBe(1);
+    expect(marks).toEqual([]);
+    expect(out[4]).not.toContain(MARK);
+  });
+
+  test("on: the live segment that comes again at the break's end is marked once, and nothing is restarted", async () => {
+    const { got, pauses, marks, repeats } = await run({ markStitches: true }, midroll);
+
+    expect(got).toEqual(["page-107", "backup-108", "backup-109", "backup-110", "backup-111", "backup-112", "backup-113", "backup-114", "| page-114", "page-115"]);
+    expect(marks).toEqual([1]);
+    expect(repeats).toEqual([]);
+    expect(pauses).toBe(0);
+  });
+
+  test("on, more segments again than STITCH_AGAIN_MAX: the restart, as with it off, and no mark", async () => {
+    const { got, pauses, marks, repeats } = await run({ markStitches: true }, [...midroll.slice(0, 4), { page: held(114, 4) }, { page: held(115, 4) }]);
+
+    expect(STITCH_AGAIN_MAX).toBe(1);
+    expect(repeats).toEqual([4]);
+    expect(pauses).toBe(1);
+    expect(marks).toEqual([]);
+    expect(got.slice(-2)).toEqual(["page-114", "page-115"]);
+  });
+
+  // the player downloaded less than it was given, and the next playlist lists nothing past the numbers given: F-28 goes
+  // by those and sees nothing
+  test("on, over the limit by what the player downloaded alone: restarted too", async () => {
+    const worker = createWorkerScope(undefined, { productDefaults: true });
+    worker.twitch.master("channel", masterFor(""));
+    worker.send("setSettings", { whitelist: [], debug: true, backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, homeBackups: false, androidBackups: false, archiveFallback: false, prewarmAtLoad: false, alignBackupSequence: false, markStitches: true });
+    worker.twitch.mediaPlaylist(MAIN, flow("page", 100, 107), inBreak, inBreak);
+    worker.twitch.mediaPlaylist(FRONTPAGE, flow("backup", 106, 113), flow("backup", 104, 111, 2));
+    await worker.text(USHER);
+    worker.player.currentStream().setStreamAccess(masterFor("frontpage-"), StreamType.FRONTPAGE);
+    worker.player.currentStream().createStreamAccess = async () => {};
+    await worker.text(MAIN);
+    await worker.text(MAIN);
+    await worker.fetch(`${SEGMENTS}backup-111.ts`);
+
+    expect(await worker.text(MAIN)).not.toContain(MARK); // number 112 is live 110 now
+    expect(worker.posted.filter((m) => m.type === "pause")).toHaveLength(1);
+    expect(worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === "segmentRepeat").map((m) => m.event.count)).toEqual([2]);
+  });
+
+  test("on, the mark stays before the segment until the player downloads it, told once", async () => {
+    const worker = createWorkerScope(undefined, { productDefaults: true });
+    worker.twitch.master("channel", masterFor(""));
+    worker.send("setSettings", { whitelist: [], debug: true, backupPlayerTypes: [StreamType.FRONTPAGE], lowQualityFallback: false, homeBackups: false, androidBackups: false, archiveFallback: false, prewarmAtLoad: false, markStitches: true });
+    worker.twitch.mediaPlaylist(MAIN, flow("page", 100, 107), inBreak, held(114), held(114), held(115));
+    worker.twitch.mediaPlaylist(FRONTPAGE, flow("backup", 107, 114));
+    await worker.text(USHER);
+    worker.player.currentStream().setStreamAccess(masterFor("frontpage-"), StreamType.FRONTPAGE);
+    worker.player.currentStream().createStreamAccess = async () => {};
+    await worker.text(MAIN);
+    await worker.text(MAIN);
+    await worker.fetch(`${SEGMENTS}backup-114.ts`);
+    const twice = [await worker.text(MAIN), await worker.text(MAIN)];
+    for (const text of twice) expect(text.split("\n").filter((line) => line === MARK)).toHaveLength(1);
+    await worker.fetch(`${SEGMENTS}page-114.ts`);
+
+    expect(await worker.text(MAIN)).not.toContain(MARK);
+    expect(worker.posted.filter((m) => m.type === "purpleEvent" && m.event.type === "stitchMarked")).toHaveLength(1);
+    expect(worker.posted.filter((m) => m.type === "pause")).toHaveLength(0);
+  });
+
+  test("on, a failure of the mark leaves the blocking as it is: the backup in the break, and the restart at its end", async () => {
+    const failing = (method: "mark" | "downloaded" | "given") => spyOn(StitchMarks.prototype, method).mockImplementation(() => { throw new Error("broken"); });
+    const spies = [failing("mark"), failing("downloaded"), failing("given")];
+    try {
+      const { out, got, pauses, repeats } = await run({ markStitches: true }, midroll);
+
+      expect(got.slice(0, 8)).toEqual(["page-107", "backup-108", "backup-109", "backup-110", "backup-111", "backup-112", "backup-113", "backup-114"]);
+      expect(out.join("\n")).not.toContain("Amazon|AD");
+      expect(repeats).toEqual([1]);
+      expect(pauses).toBe(1);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  test("on, the page's playlist without ads goes out as Twitch sent it (rule 3): the restart, as with it off", async () => {
+    const after = flow("page", 108, 115, 1);
+    const { out, pauses, marks, repeats } = await run({ markStitches: true }, [...midroll.slice(0, 4), { page: after }]);
+
+    expect(out[4]).toBe(after);
+    expect(marks).toEqual([]);
+    expect(repeats).toEqual([1]);
+    expect(pauses).toBe(1);
   });
 });
 

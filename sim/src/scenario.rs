@@ -100,6 +100,11 @@ pub struct Break {
     /// before the live window comes back at the stream clock (its numbers past the break's end by the time held).
     #[serde(default)]
     pub hold_ms: u64,
+    /// B-066: ms the playlist keeps this break's ad segments at its front after the last one, `MEDIA-SEQUENCE` still,
+    /// with a live marker and the live segments queuing behind; then the block goes in one step and the live segments
+    /// keep their numbers. `aheadAfterBreak` is then that many short ad segments at the block's end (`ssai` only).
+    #[serde(default)]
+    pub block_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]

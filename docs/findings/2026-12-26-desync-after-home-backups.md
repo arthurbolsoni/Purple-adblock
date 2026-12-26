@@ -92,6 +92,108 @@ Tried on the way, none with the tracks apart:
   these restarts give. One of -0.68 s came with the tracks in step, while the player moved over a 4 s hole, so one reading
   alone does not tell.
 
+## Firefox and Chromium side by side
+
+The maintainer's lead: on Firefox, and never on Chromium, the sound came apart from the picture when a `.ts` of another flow
+of the same stream (another session's playlist, or another quality) came in after the stitching.
+[`av_heard_probe.py`](probes/av_heard_probe.py) records what the browser plays, on a sound server of its own, finds each
+moment of it in the channel's `audio_only` flow (median fit 0.99) and compares it with the picture shown at that moment. The same
+channel and the same written breaks at once in Firefox 162 and Brave 158, Purple at `bed6ce6`; each break goes page,
+`site`, `picture-by-picture` (360p), a home type, page. At its end the page numbers the stream one further ahead, so the
+player gets the live segment it is playing once more, under the next number. "No restarts": `restartOnRepeat`,
+`restartOnSequenceBack`, `restartAfterBlank` and `archiveRestart` off.
+
+| | Channel | Browser | Readings after the first midroll | Over 0.1 s apart | Picture against sound after the breaks |
+| --- | --- | --- | --- | --- | --- |
+| No restarts | 1 | Firefox | 233 | 44.6 % | -1.84 s, to the next ones |
+| No restarts | 1, again | Firefox | 238 | 53.8 % | +0.15 s, then +0.11 to +0.30 s |
+| No restarts | 1, again | Brave | 321 | 0.3 % | in step |
+| No restarts | 2 | Firefox | 286 | 70.6 % | -1.82 s, then -3.79 s |
+| No restarts | 2 | Brave | 344 | 0.0 % | in step |
+| Purple's defaults | 1 | Firefox | 317 | 1.6 % | in step |
+| Purple's defaults | 1 | Brave | 320 | 0.9 % | in step |
+| The stitch marked, no restarts | 2 | Firefox | 259 | 0.8 % | in step |
+| The stitch marked, no restarts | 2 | Brave | 262 | 1.1 % | in step |
+
+- **Firefox only, as the maintainer said.** The player does the same in both: it puts the repeated segment where it already
+  was, sound and picture, and declares every picture after it 2 s long (3,359 pictures on Firefox, 3,719 on Brave; none before
+  it, none with the stitch marked or the player restarted). The video's buffered end goes 2 s past the audio's at each break
+  (-2.05, -4.06, -6.05 s on Brave). Chromium shows each picture until the next one's time and goes on in step; Firefox's
+  picture falls behind the sound and stays there.
+- So T-825's reading on Brave, the picture behind the sound by the buffers' ends, was not what a viewer of Brave gets; and the
+  log's `avsync` warns on Chromium where nothing is heard.
+- `-0.58` s has the sign of this fault, at part of a segment. The viewer's restart was F-28's, which keeps Firefox in step
+  in every run here: why that player had it after one is not known.
+- "Marked": an `EXT-X-DISCONTINUITY` before the segments the player can take next when the numbers of the stream change, and no
+  restart. Firefox stays in step. The video does not stop (0 s; 0.84 to 1.14 s with the pause and play) and nothing is skipped
+  (2.2 s with it); the last 1.7 s are shown again. The same on Brave.
+- A change of flow alone does nothing. In the three Firefox runs with no restart and no mark the flow given to the player
+  changed 37 times: 28 kept the numbers (F-23, F-27) and 9, the page's return at each break's end, did not. The nine changes
+  before the first of those returns left the picture within 0.06 s of the sound (median of each stretch). Most flows stayed
+  4 to 11 s in these runs.
+- The mark as written for these runs is not enough for that. It goes by the last playlist given and keeps one stitch at a
+  time. With another flow at every poll ([`flow_change_mark_probe.ts`](probes/flow_change_mark_probe.ts), a simulation, no
+  browser) nothing comes again while the flows share their numbers; with the page one ahead of three backups, 230 of 1,275
+  segments that came again had no mark, and 590 of 1,607 with each flow on numbers of its own. By the last segment the player
+  downloaded, which the worker's `fetch` hook sees, none: a mark before the next number when it is not the live segment after
+  that one. The mark keeps the sound and the picture together; the segment is still shown again, or skipped.
+- Not the cause either: the playlist reaching the player 250 ms after the pause and play; the page building its player again
+  between two breaks (Purple's pause and play still reached it).
+
+## Another flow at every playlist
+
+The maintainer's question: in a break each `.ts` can come from another flow. `av_content_probe.py --turns` gives the player
+another flow than its last segment's at every playlist of a written break, one of four at random (two sessions at the page's
+quality, 480p, 360p): on the numbers Purple gives them (`aligned`), or each on numbers of its own, 0 to 3 further ahead
+(`own`). `--mark download` marks by the last segment the player downloaded, `--mark playlist` as in the runs above. A break
+every 34 s, 18 s of ads. "Out of step": readings over 0.1 s apart after the first break, by the media's timestamps. "No new
+picture": the stretches over 1 s without one.
+
+Purple's restarts off, the mark written by the probe:
+
+| Numbers | Mark | Browser, channel | Segments from another flow | Again, passed | Without a mark | Out of step | No new picture |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| own | none | Firefox, 3 | 20 of 41 | 14, 10 | 24 | 47.7 %, to -5.7 s | 81 of 103 s |
+| own | none | Firefox, 4 | 23 of 52 | 14, 12 | 26 | 9.3 % | 68 of 100 s |
+| own | none | Brave, 3 | 24 of 52 | 18, 11 | 29 | 0.0 % | 37 of 96 s |
+| own | playlist | Firefox, 4 | 24 of 46 | 14, 14 | 13 | 3.8 % | 16 of 99 s |
+| own | download | Firefox, 3 | 21 of 45 | 15, 9 | 0 | 2.0 % | 0 of 106 s |
+| own | download | Firefox, 4 | 26 of 49 | 16, 13 | 0 | 4.0 % | 4 of 105 s |
+| own | download | Brave, 3 | 20 of 40 | 14, 9 | 0 | 0.3 % | 1 of 101 s |
+| own | download | Brave, 4 | 22 of 47 | 14, 11 | 0 | 0.6 % | 3 of 98 s |
+| aligned | download | Firefox, 4 | 40 of 41 | 3, 0 | 0 | 2.4 % | 5 of 103 s |
+| aligned | download | Brave, 4 | 40 of 47 | 3, 0 | 0 | 0.0 % | 7 of 106 s |
+
+Purple itself, every other setting at its default, the change of flow under it, in what it reads (`--under`; `own`: the
+numbers move inside a break, which F-23's shift, kept for the break, does not follow):
+
+| Numbers | `markStitches` | Browser, channel | Segments from another flow | Marks | Restarts | Out of step | No new picture | Behind live, before and after the breaks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| aligned | on | Firefox, 3 | 28 of 35 | 3 | 0 | 1.4 % | 1 of 97 s | 2.7, 4.0, 5.1 s |
+| aligned | on | Brave, 3 | 30 of 37 | 3 | 0 | 0.0 % | 1 of 97 s | 3.0, 4.1, 6.2, 6.3 s |
+| aligned | on | Firefox, 5 | 28 of 35 | 3 | 0 | 0.3 % | 3 of 100 s | 1.4, 4.6, 4.8, 5.8 s |
+| aligned | on | Brave, 5 | 30 of 36 | 3 | 0 | 0.0 % | 2 of 97 s | 2.2, 5.1, 5.2, 6.3 s |
+| aligned | off | Firefox, 3 | 30 of 36 | 0 | 3 | 2.4 % | 10 of 97 s | 6.6, 0.9, 1.6 s |
+| aligned | off | Firefox, 5 | 30 of 36 | 0 | 3 | 0.8 % | 6 of 104 s | 2.8, 1.2, 1.3, 1.4 s |
+| own | on | Firefox, 3 | 24 of 45 | 12 | 2 | 2.5 % | 2 of 102 s | 4.5, 3.8, 7.9, 10.6 s |
+| own | on | Brave, 3 | 17 of 38 | 9 | 0 | 0.0 % | 3 of 98 s | 7.7, 10.5, 13.7, 12.8 s |
+| own | off | Firefox, 3 | 18 of 39 | 0 | 14 | 13.3 %, to -1.8 s for 3.5 s | 29 of 104 s | 3.6, 0.9, 0.9, 2.5 s |
+
+- A flow a segment changes nothing while the numbers agree, in both browsers: the one segment again is the page's return.
+- With the mark before every segment that is not the next live one, both browsers stay in step however the flows number the
+  stream. What Firefox still shows out of step comes at a stitch and is gone in 2 s at most.
+- Without it, on flows with other numbers, Firefox's picture falls up to 5.7 s behind and then stops, once with the sound,
+  to the end of the session (47 s). Brave stays in step and its picture stops too.
+- **Today's restarts do not cover that case**: the first desync seen here with Purple's defaults. F-28 goes by the playlists
+  given and restarts at 10 of them; segments the player got again between two (`took` 0 and -2 in the notes) went by, and
+  the picture was 1.7 and 1.8 s behind for 3.5 s each time, until the next restart.
+- The price of the mark is the delay: each segment again is 2 s further behind the live stream, where the restart goes back
+  to 1 s from it. The player then plays at 1.03 on its own and takes back 1.3 to 1.7 s a minute, so the breaks 34 s apart
+  here add up. The stop at a break's start adds 1 to 2 s too, with the restart as well, which then clears it. The same seconds are buffer: with the restart the video also stops at the start of the next breaks (1.7
+  to 2.1 s), with the mark only at the first one, and at no `aligned` stitch.
+- The sound of channel 4 repeats itself, so it could not be placed in the stream; on the others the sound recorded gives the
+  same picture as the timestamps.
+
 ## Firefox and a pause and play
 
 F-28 restarts the player with a pause and play at the end of each stitched midroll. Firefox bugs with the sound after one,
@@ -109,8 +211,12 @@ None of them is shown to be this report's.
 
 ## Results
 
-- The desync did not come in 60 restarts on Firefox 162 on Linux, with a home type or without. What Purple gives the
-  player puts the sound and the picture of the same moment together.
+- Reproduced on Firefox 162 and not on Brave 158, with Purple's restarts off: a live segment again from another flow of the
+  stream, after the stitch, leaves the picture 1.8 s behind the sound at each break.
+- With Purple's defaults it did not come in 60 restarts, with a home type or without: F-28's restart covers that segment.
+- With another flow at every playlist and flows that number the stream differently inside the break, it came with Purple's
+  defaults too: F-28 misses segments the player got again. An `EXT-X-DISCONTINUITY` placed by what the player downloaded
+  keeps Firefox and Brave in step in all of them (F-65, `markStitches`, on by default, T-881).
 - `homeBackups` makes no difference: the media is the same file.
 - Not the stream: its own tracks are in step through the log's minutes.
 - Two faults of Purple's found on the way, neither of them the report's: T-879, fixed the same day, and T-880.
@@ -120,6 +226,7 @@ None of them is shown to be this report's.
 - Firefox on Windows, the viewer's system, was not run: its audio output is another one (T-876).
 - Whether the -0.58 s stayed. A log from a build with T-878 has `avsync moment=again` 10 s later, and `moment=backup` at
   each source.
-- A piece of another stream between the live ones: the maintainer has seen the sound come apart from the picture after one,
-  on Firefox and never on Chromium. No run here had it: none of the 959 segments the player got in eight sessions was on
-  another timeline than the channel's (T-876).
+- How the viewer's Firefox got such a segment with Purple's defaults: the log has one restart a break and no word on the
+  numbers inside it. A build with T-881 writes `stitch again=N`.
+- Whether flows number the stream differently inside a break on Twitch, past F-23's shift: a backup that got ads of its own
+  after the shift was taken would (B-054). Not seen in these runs, where it was written.

@@ -52,6 +52,8 @@ export type Setting = {
   // player restarted when its playlist switches to or from the archive (default on)
   archiveFallback?: boolean;
   archiveRestart?: boolean;
+  // F-65: a mark where the numbers of the stream change, in place of F-28's restart; default on
+  markStitches?: boolean;
   // F-49: the client-side ad slot's DATERANGE (twitch-maf-ad) out of the playlist given to the player (default on)
   stripAdSlotMarkers?: boolean;
   // F-50: the ad's URLs and verifications emptied in the playlist given to the player (default on)

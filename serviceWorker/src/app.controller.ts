@@ -53,6 +53,11 @@ export class AppController {
     if (headers["Client-Integrity"]) this.appService.setIntegrityToken(headers["Client-Integrity"]);
   }
 
+  // F-65 (T-881): every request of the player, noted by URL; it goes on to its route or to Twitch as it is
+  asked(url: string) {
+    this.appService.asked(url);
+  }
+
   // F-14 (T-502): an ad segment the player was left with gets the blank segment; the request never reaches Twitch
   @Fetch(function (this: AppController, url: string) {
     return this.appService.isBlankSegment(url);

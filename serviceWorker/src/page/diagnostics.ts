@@ -18,7 +18,7 @@ import { ANONYMOUS, HOME_BACKUP_TYPES } from "../modules/stream/backup-type";
 import { StreamType } from "../modules/stream/interface/stream.enum";
 
 export type DiagLevel = "info" | "warn" | "error";
-export type DiagType = "load" | "breakStart" | "breakEnd" | "adPassed" | "stall" | "restart" | "decode" | "playerError" | "error" | "backupTry" | "request" | "avsync" | "quality" | "token" | "conflict" | "gapJump";
+export type DiagType = "load" | "breakStart" | "breakEnd" | "adPassed" | "stall" | "restart" | "decode" | "playerError" | "error" | "backupTry" | "request" | "avsync" | "quality" | "token" | "conflict" | "gapJump" | "stitch";
 export type DiagValue = string | number | boolean;
 export type DiagEntry = { at: number; channel: string; level: DiagLevel; type: DiagType; data?: Record<string, DiagValue> };
 
@@ -66,6 +66,8 @@ const ARCHIVE = "archive";
 // F-35's asked with platform android, F-43's home types, F-41's autoplay without the login
 const BACKUPS = [...(Object.values(StreamType) as string[]), `${StreamType.SITE}@android`, `${StreamType.PICTURE}@android`, ...HOME_BACKUP_TYPES, `${StreamType.AUTOPLAY}${ANONYMOUS}`];
 const httpStatus: Check = (value) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 999 ? value : undefined);
+// segments with a sign
+const signed: Check = (value) => (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1_000_000 ? Math.round(value) || 0 : undefined);
 // seconds with a sign, 2 decimals
 const offset: Check = (value) => (typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 3600 ? Math.round(value * 100) / 100 || 0 : undefined);
 export const OUTCOMES = ["clean", "ads", "behind", "noMaster", "noToken", "status"];
@@ -98,11 +100,12 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   error: { name: (value) => matching(ERROR_NAME)(value) ?? "Error", where: oneOf("playlist", "usher", "diagnostics") },
   backupTry: { backup: oneOf(...BACKUPS), outcome: oneOf(...OUTCOMES), status: httpStatus, ms: count },
   request: { what: oneOf("token", "usher", "playlist", "integrity"), status: httpStatus, backup: oneOf(...BACKUPS) },
-  avsync: { offset, moment: oneOf("breakStart", "breakEnd", "restart", "backup", "again", "periodic") },
+  avsync: { offset, moment: oneOf("breakStart", "breakEnd", "restart", "stitch", "backup", "again", "periodic") },
   quality: { name: either(matching(QUALITY), oneOf("auto")) },
   token: { hideAds: flag, showAds: flag, serverAds: flag, adblock: flag },
   conflict: { what: oneOf("worker", "fetch", "xhr"), when: oneOf("before", "after") },
   gapJump: { track: oneOf("video", "audio", "both", "unknown"), seconds },
+  stitch: { again: signed },
 };
 
 // the keys of each type, the table the store and the formatter keep too (platform/src/app/diagnostics.js,
@@ -244,7 +247,7 @@ type Break = {
   started: boolean; // breakStart written
   startTimer: unknown;
 };
-type AvMoment = "breakStart" | "breakEnd" | "restart" | "backup" | "again" | "periodic";
+type AvMoment = "breakStart" | "breakEnd" | "restart" | "stitch" | "backup" | "again" | "periodic";
 type Hooked = Partial<Record<"worker" | "fetch" | "xhr", boolean>>;
 type Counters = { dropped: number; corrupted: number; total: number };
 type MediaState = {
@@ -421,6 +424,10 @@ export class Diagnostics {
           if (current) current.restarts++;
           this.scheduleAv("restart");
           return this.add("restart", "info", { why: event.type === "sequenceRestart" ? "sequenceBack" : event.type === "segmentRepeat" ? "segmentRepeat" : "afterBlank", count: event.count }, channel);
+        // F-65 (T-881): the player goes on in a flow with other numbers, marked in place of a restart
+        case "stitchMarked":
+          this.scheduleAv("stitch");
+          return this.add("stitch", "info", { again: event.count }, channel);
         case "adPassed":
           return this.passedSegments(Number(count(event.count) ?? 0), channel);
         case "error":

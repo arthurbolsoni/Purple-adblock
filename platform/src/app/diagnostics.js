@@ -42,6 +42,7 @@
     token: ["hideAds", "showAds", "serverAds", "adblock"],
     conflict: ["what", "when"],
     gapJump: ["track", "seconds"],
+    stitch: ["again"],
   };
   const MAX_KEYS = 12;
   const MAX_STRING = 120;

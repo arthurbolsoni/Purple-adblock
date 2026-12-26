@@ -60,6 +60,9 @@ pub struct Listed {
     pub ad: bool,
 }
 
+/// B-066: the short ad segment a recorded pod ends with (0.201 s).
+const SHORT_AD_MS: i64 = 200;
+
 pub fn segment_ms(scenario: &Scenario) -> i64 {
     (scenario.segment_seconds * 1000.0).round() as i64
 }
@@ -197,6 +200,8 @@ pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now
     let span = |b: &crate::scenario::Break| (t.origin() + b.at as i64, t.origin() + (b.at + b.segments) as i64);
     // B-066, B-069: segments a break's playlist stays as it was at its last ad segment
     let held = |b: &crate::scenario::Break| (b.hold_ms as i64 + seg - 1) / seg;
+    // B-066: segments the playlist keeps a break's ads at its front for, live segments behind them (`blockMs`)
+    let kept = |b: &crate::scenario::Break| (b.block_ms as i64 + seg - 1) / seg;
     // B-069: a stitched break whose playlist is frozen now, and the segments it lists: from its first ad segment, growing
     // with the clock to its last (`grow`, once the window lists only ad segments), then held (`holdMs`)
     let frozen = if !t.breaks {
@@ -215,33 +220,48 @@ pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now
             }
         })
     };
-    let (first, last) = match frozen {
-        Some(range) => range,
-        None if t.from_zero => ((clock - window + 1).max(t.first), clock),
-        None => (clock - window + 1, clock),
+    // the break whose ads are at the front now, and the last one whose block went: nothing before its end is listed again
+    let stitched = |b: &crate::scenario::Break| t.breaks && b.kind == BreakKind::Ssai && b.block_ms > 0;
+    let block = scenario.breaks.iter().position(|b| stitched(b) && clock >= span(b).1 && clock < span(b).1 + kept(b));
+    let dropped = scenario.breaks.iter().filter(|b| stitched(b) && clock >= span(b).1 + kept(b)).map(|b| span(b).1).max();
+    let (first, last) = match (frozen, block) {
+        (Some(range), _) => range,
+        (None, Some(i)) => ((clock - window + 1).min(span(&scenario.breaks[i]).0), clock),
+        (None, None) if t.from_zero => ((clock - window + 1).max(t.first), clock),
+        (None, None) => ((clock - window + 1).max(dropped.unwrap_or(i64::MIN)), clock),
     };
     // B-034: once a break is over (the newest segment past it, and its hold), the playlist is live again over its
     // whole window, the positions the ads took included: the broadcast went on under the break
     let over = |g: i64| {
         scenario.breaks.iter().any(|b| {
             let (start, end) = span(b);
-            g >= start && g < end && clock >= end + held(b)
+            g >= start && g < end && clock >= end + held(b) + kept(b)
         })
     };
-    let kinds: Vec<(i64, Kind, Option<usize>)> = (first..=last)
+    let mut kinds: Vec<(i64, Kind, Option<usize>)> = (first..=last)
         .map(|g| {
             let (k, maf) = if over(g) { (Kind::Live, None) } else { classify(scenario, t, g) };
             (g, k, maf)
         })
         .collect();
+    // B-054, B-066: a block's short ad segments past the live ones it covers, which the numbers after it keep
+    if let Some(i) = block {
+        let b = &scenario.breaks[i];
+        let (_, end) = span(b);
+        let at = kinds.iter().position(|(g, ..)| *g == end).unwrap_or(kinds.len());
+        kinds.splice(at..at, (0..t.ahead_after_break.max(0)).map(|j| (end, Kind::Ad(i, b.segments + j as u64), None)));
+    }
 
     let mut out = String::from("#EXTM3U\n");
     out += &format!("#EXT-X-VERSION:{}\n", if v.fmp4 { 6 } else { 3 });
     out += "#EXT-X-TARGETDURATION:6\n";
     // B-054: the numbers move further ahead once each of the token's breaks is over
-    let ended = if t.breaks { scenario.breaks.iter().filter(|b| clock >= span(b).1 + held(b)).count() as i64 } else { 0 };
+    let ended = if t.breaks { scenario.breaks.iter().filter(|b| clock >= span(b).1 + held(b) + kept(b)).count() as i64 } else { 0 };
     out += &format!("#EXT-X-MEDIA-SEQUENCE:{}\n", 1000 + first + t.ahead + t.ahead_after_break * ended);
-    out += &format!("#EXT-X-TWITCH-LIVE-SEQUENCE:{}\n", 1000 + first);
+    // B-066: in front of the first live segment while the ads are the first ones listed
+    if !(block.is_some() && matches!(kinds[0].1, Kind::Ad(..))) {
+        out += &format!("#EXT-X-TWITCH-LIVE-SEQUENCE:{}\n", 1000 + first);
+    }
     out += &format!("#EXT-X-TWITCH-ELAPSED-SECS:{:.3}\n", (first * seg) as f64 / 1000.0);
     out += &format!("#EXT-X-TWITCH-TOTAL-SECS:{:.3}\n", ((last + 1) * seg) as f64 / 1000.0);
     out += &format!(
@@ -302,8 +322,20 @@ pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now
             (Some(Kind::Ad(a, _)), Kind::Ad(b, _)) => a != *b,
             _ => true,
         };
+        // B-066: the live marker, at the end of the block's ads
+        let resumes = block.is_some_and(|i| *k == Kind::Live && matches!(previous, Some(Kind::Ad(a, _)) if a == i));
+        if resumes {
+            let end = t.epoch_ms - t.earlier_ms + g * seg;
+            out += &format!(
+                "#EXT-X-DATERANGE:ID=\"source-{}\",CLASS=\"twitch-stream-source\",START-DATE=\"{}\",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE=\"live\"\n",
+                end / 1000, date(end)
+            );
+        }
         if previous.is_some() && (changed || wraps) {
             out += "#EXT-X-DISCONTINUITY\n";
+        }
+        if resumes {
+            out += &format!("#EXT-X-TWITCH-LIVE-SEQUENCE:{}\n", 1000 + g);
         }
         if v.fmp4 {
             let m = map_uri(t, v, ad);
@@ -313,12 +345,17 @@ pub fn media(scenario: &Scenario, v: &Variant, t: &Timeline, counts: Counts, now
                 map = Some(m);
             }
         }
-        out += &format!("#EXT-X-PROGRAM-DATE-TIME:{}\n", date(t.epoch_ms - t.earlier_ms + g * seg));
+        // the block's short ad segments end where the live ones start
+        let extra = match k {
+            Kind::Ad(b, j) if *j >= scenario.breaks[*b].segments => scenario.breaks[*b].segments as i64 + t.ahead_after_break - *j as i64,
+            _ => 0,
+        };
+        out += &format!("#EXT-X-PROGRAM-DATE-TIME:{}\n", date(t.epoch_ms - t.earlier_ms + g * seg - extra * SHORT_AD_MS));
         let title = match k {
             Kind::Live => "live".to_string(),
             Kind::Ad(b, _) => scenario.breaks[*b].title.clone(),
         };
-        out += &format!("#EXTINF:{:.3},{}\n", scenario.segment_seconds, title);
+        out += &format!("#EXTINF:{:.3},{}\n", if extra > 0 { SHORT_AD_MS as f64 / 1000.0 } else { scenario.segment_seconds }, title);
         let u = uri(t, v, *k, *g);
         out += &format!("{u}\n");
         listed.push(Listed { uri: u, ad });
@@ -416,11 +453,11 @@ mod tests {
     }
 
     fn preroll() -> Break {
-        Break { at: 0, segments: 4, kind: BreakKind::Ssai, roll: "PREROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0 }
+        Break { at: 0, segments: 4, kind: BreakKind::Ssai, roll: "PREROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0, block_ms: 0 }
     }
 
     fn midroll() -> Break {
-        Break { at: 10, segments: 4, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0 }
+        Break { at: 10, segments: 4, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow: false, hold_ms: 0, block_ms: 0 }
     }
 
     #[test]
@@ -499,7 +536,7 @@ mod tests {
 
     #[test]
     fn a_maf_break_marks_live_segments_with_twitch_maf_ad() {
-        let maf = Break { at: 1, segments: 30, kind: BreakKind::Maf, roll: "MIDROLL".into(), title: String::new(), grow: false, hold_ms: 0 };
+        let maf = Break { at: 1, segments: 30, kind: BreakKind::Maf, roll: "MIDROLL".into(), title: String::new(), grow: false, hold_ms: 0, block_ms: 0 };
         let s = scenario(vec![maf], false);
         let (text, listed) = media(&s, &s.variants[0], &timeline(true), COUNTS, EPOCH + 103 * 2000);
         assert!(text.contains("CLASS=\"twitch-maf-ad\""));
@@ -629,7 +666,7 @@ mod tests {
     }
 
     fn pod(grow: bool, hold_ms: u64) -> Break {
-        Break { at: 10, segments: 20, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow, hold_ms }
+        Break { at: 10, segments: 20, kind: BreakKind::Ssai, roll: "MIDROLL".into(), title: "Amazon|SIMAD".into(), grow, hold_ms, block_ms: 0 }
     }
 
     fn sequence(text: &str) -> i64 {
@@ -671,6 +708,42 @@ mod tests {
         assert_eq!(sequence(&after), 1128);
         assert!(listed.iter().all(|l| !l.ad));
         assert!(!after.contains("stitched"));
+    }
+
+    #[test]
+    fn a_block_kept_after_the_break_has_the_live_segments_behind_it_and_goes_in_one_step_with_their_numbers() {
+        // B-066, B-054: the ads stay at the front, MEDIA-SEQUENCE still, live segments behind a live marker; one ad
+        // segment more than the live ones the break covers, so the page numbers the stream one further ahead after it
+        let s = scenario(vec![Break { block_ms: 10_000, ..midroll() }], false);
+        let t = Timeline { ahead_after_break: 1, ..timeline(true) }; // break: global 110..114, block until 119
+        let at = |g: i64| media(&s, &s.variants[0], &t, COUNTS, EPOCH + g * 2000);
+        let number = |text: &str, listed: &[Listed], g: i64| sequence(text) + listed.iter().position(|l| l.uri.ends_with(&format!("/live/{g}.ts"))).unwrap() as i64;
+
+        // the last ad segment of the break: as without a block
+        let (text, listed) = at(113);
+        assert_eq!((sequence(&text), listed.len()), (1108, 6));
+        assert!(!text.contains("STREAM-SOURCE=\"live\"") && !text.contains("PREFETCH"));
+        // the first live segment behind it: the window still slides over the live segments before the ads, whose live
+        // number the header has; the one behind the ads has a tag of its own (twitch.tv, 2026-12-26: 6 live, 8 ads, 1 live)
+        let (text, listed) = at(114);
+        assert_eq!((sequence(&text), number(&text, &listed, 114)), (1109, 1115));
+        let tags: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("#EXT-X-TWITCH-LIVE-SEQUENCE:")).collect();
+        assert_eq!(tags, ["1109", "1114"]);
+        // the ads at the front
+        let (text, listed) = at(118);
+        assert_eq!((sequence(&text), number(&text, &listed, 114), listed.iter().filter(|l| l.ad).count()), (1110, 1115, 5));
+        assert_eq!(text.matches("#EXTINF:0.200,Amazon|SIMAD\n").count(), 1);
+        let end = date(EPOCH + 114 * 2000);
+        let marker = text.find(&format!("CLASS=\"twitch-stream-source\",START-DATE=\"{end}\",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE=\"live\"")).unwrap();
+        let live = text.find(&format!("#EXT-X-DISCONTINUITY\n#EXT-X-TWITCH-LIVE-SEQUENCE:1114\n#EXT-X-PROGRAM-DATE-TIME:{end}\n#EXTINF:2.000,live\n")).unwrap();
+        assert!(text.find("/ad/0-4.ts").unwrap() < marker && marker < live);
+        assert_eq!(text.matches("#EXT-X-TWITCH-LIVE-SEQUENCE:").count(), 1);
+        assert_eq!(text.matches("#EXT-X-TWITCH-PREFETCH:").count(), 2);
+        // the block gone: only the live segments that were behind it, under the same numbers
+        let (text, listed) = at(119);
+        assert_eq!((sequence(&text), number(&text, &listed, 118), listed.iter().filter(|l| l.ad).count(), listed.len()), (1115, 1119, 0, 8));
+        assert!(text.contains("#EXT-X-TWITCH-LIVE-SEQUENCE:1114\n") && !text.contains("stitched") && !text.contains("DISCONTINUITY"));
+        assert_eq!(sequence(&at(125).0), 1121);
     }
 
     #[test]

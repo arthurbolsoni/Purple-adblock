@@ -879,6 +879,21 @@ describe("the audio and the video buffered (avsync)", () => {
     expect(avsync(page)).toEqual([["info", { offset: -0.25, moment: "restart" }]]);
   });
 
+  // F-65 (T-881): no restart, so the reading says whether the stitch itself left the sound and the picture together
+  test("a stitch marked: a line with the live segments that come again, no restart, and one avsync 2 s after it", () => {
+    const { page } = playing(TS, 9, 9.25);
+    const w = {};
+    page.diagnostics.adState(w, true, { kind: "stitched" });
+    page.diagnostics.workerEvent(w, event("stitchMarked", { count: 1 }));
+    page.clock.advance(2000);
+    page.diagnostics.workerEvent(w, event("stitchMarked", { count: -2 }));
+    page.diagnostics.adState(w, false);
+    expect(page.entries("stitch").map((e) => [e.level, e.data])).toEqual([["info", { again: 1 }], ["info", { again: -2 }]]);
+    expect(page.entries("restart")).toEqual([]);
+    expect(page.entries("breakEnd")[0].data).toMatchObject({ restarts: 0 });
+    expect(avsync(page).filter(([, data]: any) => data.moment === "stitch")).toEqual([["info", { offset: -0.25, moment: "stitch" }]]);
+  });
+
   // F-37 (T-841): the worker's restart after blank segments is a restart line with the blank segments fetched
   test("the worker's blankRestart: restart why=afterBlank", () => {
     const { page } = playing(TS, 9, 9.25);

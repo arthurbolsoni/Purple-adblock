@@ -27,6 +27,7 @@ export function bootstrapWorker(scope: WorkerScope) {
     const [input, options] = args;
     let handler;
     try {
+      if (input != null) controller.asked(urlOf(input));
       handler = input != null && router.resolve(urlOf(input));
     } catch {
       handler = undefined;

@@ -2,8 +2,9 @@
 
     python docs/findings/probes/av_content_probe.py channels [--count N]            # live TS channels, 1080p60 H.264
     python docs/findings/probes/av_content_probe.py types <channel> [--types a,b]  # the same segment from each backup type
-    python docs/findings/probes/av_content_probe.py run <session> --channel /name --arm home|other|real [--minutes N]
-                                                    [--every S] [--ad S] [--hop S] [--setting KEY=JSON ...] [--build DIR]
+    python docs/findings/probes/av_content_probe.py run <session> --channel /name --arm home|other|flows|real [--minutes N]
+                                                    [--browser firefox|brave] [--every S] [--ad S] [--hop S]
+                                                    [--setting KEY=JSON ...] [--build DIR]
     python docs/findings/probes/av_content_probe.py report <session folder> ... [--all] [--brief]
 
 The buffered ends of the two SourceBuffers (av_buffer_probe.py, the log's `avsync`) can agree while the player put the
@@ -53,12 +54,15 @@ sys.path.insert(0, HERE)
 
 WARM_UP = 25   # seconds from the launch to the first written midroll
 HOLD = 24      # seconds the ad block stays after the live marker (B-066: 14 to 38)
-FULL = {'home': ['channel_home_live', 'dashboard'], 'other': ['popout']}
+FULL = {'home': ['channel_home_live', 'dashboard'], 'other': ['popout'], 'flows': ['channel_home_live', 'dashboard']}
 
 
 def shapes(arm):
     """per break shape, type -> [[seconds since the break's first backup read, 'clean' | 'ads'], ...]; other types: ads"""
     first = {'site': [[3.3, 'clean'], [1e9, 'ads']], **{t: [[1e9, 'clean']] for t in FULL[arm]}}
+    if arm == 'flows':
+        # every break through three other flows of the stream: another session, the 360p rendition, another session
+        return [{'site': [[3, 'clean'], [1e9, 'ads']], 'picture-by-picture': [[1e9, 'clean']], **{t: [[9, 'ads'], [1e9, 'clean']] for t in FULL[arm]}}]
     second = {'picture-by-picture': [[1e9, 'clean']], **{t: [[8, 'ads'], [1e9, 'clean']] for t in FULL[arm]}}
     return [first, second]
 
@@ -67,7 +71,7 @@ def shapes(arm):
 WORKER_FRONT = r"""(() => {
   if (self.__av) return;
   const plan = __PLAN__;
-  const av = (self.__av = { playerUrls: new Set(), types: new Map(), windows: [], cuts: 0 });
+  const av = (self.__av = { playerUrls: new Set(), types: new Map(), windows: [], cuts: 0, flows: new Map(), native: null });
   const bus = new BroadcastChannel("purple-av");
   const post = (kind, data) => {
     try { bus.postMessage(Object.assign({ kind, wall: Date.now() }, data)); } catch (e) {}
@@ -274,12 +278,39 @@ WORKER_FRONT = r"""(() => {
     // a session of its own can have Twitch's own ads a few seconds after its first read (B-061); the viewer's types did
     // not. Every type lists the same files under the same live numbers (`types`), so the page's playlist stands in
     if (!/CLASS="twitch-stitched|,Amazon\|/.test(body)) return body;
-    const raw = av.raw && Date.now() - av.raw.at < 4000 && type !== "picture-by-picture" ? av.raw.text : null;
+    const raw = av.raw && Date.now() - av.raw.at < 4000 ? av.raw.text : null;
     post("own ads", { k: w.k, type, stands: !!raw });
     return raw || body;
   };
 
+  // --turns: the playlist of another flow of the stream than `not`, at random among four: two sessions at the page's
+  // quality and two lower qualities; `shift`: what TURN_SHIFTS adds to its numbers (`own`), 0 with `aligned`
+  const TURN_SHIFTS = [0, 1, 2, 3];
+  av.other = async (full, not) => {
+    const all = [...av.flows.values()], pick = (types, name) => all.find((f) => types.includes(f.type) && f.name.startsWith(name));
+    const flows = [pick(["site"], full), pick(["picture-by-picture", "picture-by-picture@android"], "360p"), pick(["channel_home_live", "dashboard", "popout"], full), pick(["site"], "480p")]
+      .map((f, i) => f && { url: f.url, shift: plan.turns === "own" ? TURN_SHIFTS[i] : 0, label: f.type + " " + f.name }).filter((f) => f && f.label !== not);
+    while (flows.length) {
+      const [f] = flows.splice(Math.floor(Math.random() * flows.length), 1);
+      const text = await Promise.race([av.native(f.url).then((r) => (r.ok ? r.text() : ""), () => ""), new Promise((resolve) => setTimeout(() => resolve(""), 700))]);
+      if (/#EXT-X-TWITCH-LIVE-SEQUENCE:\d+/.test(text) && !/,Amazon\||CLASS="twitch-stitched/.test(text)) return { ...f, text };
+      post("turn not used", { flow: f.label, bytes: text.length });
+    }
+    return null;
+  };
+  av.fullName = (url) => { const own = [...av.flows.values()].find((f) => short(f.url) === url); return own ? own.name : "720p60"; };
+  // --under: the swap in what Purple reads: a clean backup's playlist is another flow's, whatever type Purple asked
+  const under = async (body) => {
+    const w = av.windows[av.windows.length - 1];
+    if (!plan.under || !w || w.ended != null || !body.includes("#EXTINF") || /,Amazon\||CLASS="twitch-stitched/.test(body)) return body;
+    const other = await av.other(av.fullName([...av.playerUrls].pop()), av.hadFlow);
+    if (!other) return body;
+    av.underFlow = { label: other.label, at: Date.now() };
+    return other.text.replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (_, n) => "#EXT-X-MEDIA-SEQUENCE:" + (Number(n) + other.shift));
+  };
+
   const native = self.fetch;
+  av.native = (url) => native.call(self, url);
   self.fetch = function (input, init) {
     const url = short(input);
     return native.apply(self, arguments).then((r) => {
@@ -290,7 +321,13 @@ WORKER_FRONT = r"""(() => {
             const token = JSON.parse(parseUrl(input).searchParams.get("token") || "null") || {};
             if (!token.player_type) return r;
             const type = token.player_type + (token.platform === "android" && token.player_type !== "autoplay" ? "@android" : "");
-            for (const line of body.split("\n")) if (line.trim() && !line.startsWith("#")) av.types.set(short(line.trim()), type);
+            let name = "";
+            for (const line of body.split("\n")) {
+              if (line.startsWith("#EXT-X-STREAM-INF:")) name = (/IVS-NAME="([^"]+)"/.exec(line) || [])[1] || "";
+              if (!line.trim() || line.startsWith("#")) continue;
+              av.types.set(short(line.trim()), type);
+              av.flows.set(type + " " + name, { type, name, url: line.trim() });
+            }
             post("master", { type });
           } catch (e) {}
           return r;
@@ -302,21 +339,21 @@ WORKER_FRONT = r"""(() => {
         return r.arrayBuffer().then((data) => {
           const kept = data.slice(0, Math.floor((data.byteLength * part) / 188) * 188), index = indexTs(kept);
           post("cut", { part, bytes: kept.byteLength, of: data.byteLength });
-          if (index) post("ts", { url: url.slice(-24), video: index.video, audio: index.audio });
+          if (index) post("ts", { url, video: index.video, audio: index.audio });
           return new Response(kept, { status: r.status, statusText: r.statusText, headers: r.headers });
         });
       }
       if (/\.ts$/.test(url)) {
         r.clone().arrayBuffer().then((data) => {
           const index = indexTs(data);
-          if (index) post("ts", { url: url.slice(-24), video: index.video, audio: index.audio });
+          if (index) post("ts", { url, video: index.video, audio: index.audio });
         }).catch(() => {});
         return r;
       }
       if (plan.start && url.endsWith(".m3u8")) {
-        return r.text().then((body) => {
+        return r.text().then(async (body) => {
           let edited = body;
-          try { edited = av.playerUrls.has(url) ? page(body) : backup(url, body); } catch (e) { post("edit failed", { error: String(e && e.stack).slice(0, 400) }); }
+          try { edited = av.playerUrls.has(url) ? page(body) : await under(backup(url, body)); } catch (e) { post("edit failed", { error: String(e && e.stack).slice(0, 400) }); }
           return new Response(edited, { status: r.status, statusText: r.statusText, headers: r.headers });
         });
       }
@@ -331,7 +368,116 @@ WORKER_FRONT = r"""(() => {
 WORKER_BACK = r"""(() => {
   const av = self.__av, d = Object.getOwnPropertyDescriptor(self, "fetch");
   if (!av || !d || !d.get) return;
-  let hooked = false, inner = null, outer = null;
+  let hooked = false, inner = null, outer = null, restarted = -1e9;
+  const late = __LATE__, post = self.postMessage;
+  // --mark playlist: an EXT-X-DISCONTINUITY where the stitch changes the numbers of the stream: before the segments the
+  // player can take next (after the last full one it was given, up to the one after the last prefetch line)
+  const mark = __MARK__;
+  let given = null, marks = null;
+  const marked = (body) => {
+    if (!body.includes("#EXTINF")) return body;
+    const lines = body.split("\n"), value = (name) => { const l = lines.find((x) => x.startsWith(name)); return l ? Number(l.slice(name.length)) : null; };
+    const first = value("#EXT-X-MEDIA-SEQUENCE:"), live = value("#EXT-X-TWITCH-LIVE-SEQUENCE:");
+    if (first == null) return body;
+    const full = first + lines.filter((l) => l.startsWith("#EXTINF:")).length - 1, newest = full + lines.filter((l) => l.startsWith("#EXT-X-TWITCH-PREFETCH:")).length;
+    const base = live == null ? null : first - live;
+    if (given && base != null && given.base != null && base !== given.base) {
+      marks = [given.full + 1, given.newest + 1];
+      av.post("mark", { from: marks[0], to: marks[1], base, was: given.base });
+    }
+    given = { base: base == null ? given && given.base : base, full: Math.max(full, 0), newest };
+    if (!marks) return body;
+    if (first > marks[1]) { marks = null; return body; }
+    const out = [];
+    let block = null, number = first;
+    const wanted = () => number >= marks[0] && number <= marks[1];
+    for (const line of lines) {
+      if (line.startsWith("#EXT-X-TWITCH-PREFETCH:")) {
+        if (wanted() && out[out.length - 1] !== "#EXT-X-DISCONTINUITY") out.push("#EXT-X-DISCONTINUITY");
+        out.push(line);
+        number++;
+        continue;
+      }
+      if (block == null && /^#(EXT-X-PROGRAM-DATE-TIME|EXTINF|EXT-X-DISCONTINUITY$)/.test(line)) block = [];
+      if (block == null) { out.push(line); continue; }
+      block.push(line);
+      if (line && !line.startsWith("#")) {
+        if (wanted() && !block.includes("#EXT-X-DISCONTINUITY")) out.push("#EXT-X-DISCONTINUITY");
+        out.push(...block);
+        block = null;
+        number++;
+      }
+    }
+    return [...out, ...(block || [])].join("\n");
+  };
+  // --turns: inside a written break each playlist comes from another flow of the stream than the last segment the player
+  // downloaded, fetched here in place of Purple's; its numbers are Purple's (`aligned`) or moved by TURN_SHIFTS (`own`)
+  const turns = __TURNS__, under = __UNDER__;
+  // the segments a playlist lists, prefetch lines too: number, live number (null for an ad's), URL, first line of its block
+  const listed = (body) => {
+    const out = [];
+    let number = null, live = null, block = null, ad = false;
+    body.split("\n").forEach((line, at) => {
+      if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) number = Number(line.split(":")[1]);
+      else if (line.startsWith("#EXT-X-TWITCH-LIVE-SEQUENCE:")) live = Number(line.split(":")[1]);
+      else if (line.startsWith("#EXT-X-TWITCH-PREFETCH:")) {
+        const url = line.slice(23), own = live != null && !url.includes("/written-");
+        out.push({ number: number++, live: own ? live++ : null, url: av.short(url), at });
+      } else if (/^#(EXT-X-PROGRAM-DATE-TIME|EXTINF)/.test(line)) {
+        if (block == null) block = at;
+        if (line.startsWith("#EXTINF:")) ad = line.includes("Amazon|");
+      } else if (line && !line.startsWith("#")) {
+        out.push({ number: number++, live: ad || live == null ? null : live++, url: av.short(line), at: block == null ? at : block });
+        block = null;
+      }
+    });
+    return out;
+  };
+  // what the player downloaded last, and the last playlists it was given
+  let had = null, lists = [];
+  const taken = new Set();
+  const downloaded = (url) => {
+    for (const list of lists) {
+      const hits = list.items.filter((x) => x.url === url), item = hits.find((x) => !had || x.number > had.number) || hits[0];
+      if (!item) continue;
+      const step = had && item.live != null && had.live != null ? item.live - had.live : null, marked = list.marks.has(item.number);
+      if (marked) taken.add(item.number);
+      av.post("took", { url, number: item.number, live: item.live, flow: list.flow, step, forward: had ? item.number - had.number : null, marked, turning: list.turning });
+      had = { number: item.number, live: item.live, flow: list.flow };
+      av.hadFlow = list.flow;
+      return;
+    }
+    av.post("took unknown", { url });
+  };
+  // --mark download: before the first segment after the player's last one, when it is not the live segment after that
+  // one; the marks before segments it has stay while they are listed
+  const markedByDownload = (body) => {
+    const items = listed(body), next = had && items.find((x) => x.number > had.number), wanted = new Set(taken);
+    if (next && next.live != null && had.live != null && next.live !== had.live + 1) wanted.add(next.number);
+    for (const n of taken) if (items.length && n < items[0].number) taken.delete(n);
+    const lines = body.split("\n"), before = new Set(items.filter((x) => wanted.has(x.number) && lines[x.at - 1] !== "#EXT-X-DISCONTINUITY").map((x) => x.at));
+    return before.size ? lines.flatMap((line, at) => (before.has(at) ? ["#EXT-X-DISCONTINUITY", line] : [line])).join("\n") : body;
+  };
+  const turned = async (body, url) => {
+    const w = av.windows[av.windows.length - 1], first = /#EXT-X-MEDIA-SEQUENCE:(\d+)/.exec(body), live = /#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)/.exec(body);
+    if (!turns || !w || w.ended != null || !first || !live || /,Amazon\||CLASS="twitch-stitched/.test(body)) return { body, flow: "purple" };
+    if (under) return { body, flow: av.underFlow && Date.now() - av.underFlow.at < 3000 ? av.underFlow.label : "purple", turning: true };
+    const other = await av.other(av.fullName(url), had && had.flow);
+    if (other) return { body: other.text.replace(/#EXT-X-MEDIA-SEQUENCE:\d+/, "#EXT-X-MEDIA-SEQUENCE:" + (Number(/#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)/.exec(other.text)[1]) + Number(first[1]) - Number(live[1]) + other.shift)), flow: other.label, turning: true };
+    return { body, flow: "purple" };
+  };
+  const stitched = async (body, url) => {
+    if (!body.includes("#EXTINF")) return body;
+    const { body: text, flow, turning } = await turned(body, url);
+    const out = mark === "download" ? markedByDownload(text) : mark ? marked(text) : text;
+    const lines = out.split("\n"), items = listed(out);
+    lists = [{ items, flow, turning: !!turning, marks: new Set(items.filter((x) => lines[x.at - 1] === "#EXT-X-DISCONTINUITY").map((x) => x.number)) }, ...lists].slice(0, 6);
+    return out;
+  };
+  self.postMessage = function (message) {
+    if (message && message.type === "pause") { restarted = Date.now(); had = null; taken.clear(); }
+    return post.apply(self, arguments);
+  };
   Object.defineProperty(self, "fetch", {
     configurable: true,
     get() {
@@ -341,8 +487,19 @@ WORKER_BACK = r"""(() => {
         inner = fn;
         outer = function (input, init) {
           const url = av.short(input);
-          if (url.endsWith(".m3u8")) av.playerUrls.add(url);
-          return fn.apply(this, arguments);
+          if ((turns || mark) && url.endsWith(".ts")) downloaded(url);
+          if (!url.endsWith(".m3u8")) return fn.apply(this, arguments);
+          av.playerUrls.add(url);
+          const answer = !mark && !turns ? fn.apply(this, arguments) : fn.apply(this, arguments).then((r) => !r || !r.ok ? r : r.text().then(async (body) => {
+            let text = body;
+            try { text = await stitched(body, url); } catch (e) { av.post("mark failed", { error: String(e).slice(0, 200) }); }
+            return new Response(text, { status: r.status, statusText: r.statusText, headers: r.headers });
+          }));
+          return !late ? answer : answer.then((r) => {
+            if (Date.now() - restarted > 60) return r;
+            av.post("late", { ms: late });
+            return new Promise((resolve) => setTimeout(() => resolve(r), late));
+          });
         };
       }
       return outer;
@@ -352,11 +509,13 @@ WORKER_BACK = r"""(() => {
 })();
 """
 
-# in the page: every append's samples on the media timeline, and the frame shown against currentTime
-PAGE = r"""(() => {
-  if (window.__avPage) return;
-  const out = (window.__avPage = { appends: [], ts: [], notes: [], frames: [] });
-  new BroadcastChannel("purple-av").onmessage = (e) => (e.data.kind === "ts" ? out.ts : out.notes).push(e.data);
+# every append's samples on the media timeline, read where the player builds its MediaSource: the page on Firefox, its worker
+# on Chromium (MediaSource.canConstructInDedicatedWorker), which posts them to the page
+APPENDS = r"""(() => {
+  const inPage = typeof document !== "undefined";
+  if (self.__avAppends || (!inPage && !self.__av)) return;
+  self.__avAppends = true;
+  const give = inPage ? (entry) => window.__avPage.appends.push(entry) : (entry) => self.__av.post("append", { entry });
   if (typeof SourceBuffer === "undefined") return;
   const KEY = 40;
   const hash = (b, start, end) => {
@@ -438,27 +597,35 @@ PAGE = r"""(() => {
             time += duration;
           }
         }
-        if (samples.length) out.appends.push({ wall: Date.now(), sb: s.id, kind: track.kind, offset: sb.timestampOffset, samples });
+        if (samples.length) give({ wall: Date.now(), sb: s.id, kind: track.kind, offset: sb.timestampOffset, samples });
       }
     }
   };
   const native = SourceBuffer.prototype.appendBuffer;
   SourceBuffer.prototype.appendBuffer = function (data) {
-    try { note(this, data); } catch (e) { if (out.notes.length < 500) out.notes.push({ kind: "append not read", wall: Date.now(), error: String(e).slice(0, 200) }); }
+    try { note(this, data); } catch (e) { give({ kind: "append not read", wall: Date.now(), error: String(e).slice(0, 200) }); }
     return native.apply(this, arguments);
   };
   const nativeRemove = SourceBuffer.prototype.remove;
   SourceBuffer.prototype.remove = function (start, end) {
     const s = state.get(this);
-    if (s) out.appends.push({ wall: Date.now(), sb: s.id, remove: [start, Number.isFinite(end) ? end : 1e12] });
+    if (s) give({ wall: Date.now(), sb: s.id, remove: [start, Number.isFinite(end) ? end : 1e12] });
     return nativeRemove.apply(this, arguments);
   };
+})();
+"""
+
+# in the page: what the scripts above post, and the frame shown against currentTime
+PAGE = r"""(() => {
+  if (window.__avPage) return;
+  const out = (window.__avPage = { appends: [], ts: [], notes: [], frames: [] });
+  new BroadcastChannel("purple-av").onmessage = (e) => (e.data.kind === "append" ? out.appends.push(e.data.entry) : (e.data.kind === "ts" ? out.ts : out.notes).push(e.data));
   let watched = null, last = 0;
   const frame = (video) => (now, meta) => {
     if (video !== watched) return;
-    if (now - last >= 500) {
+    if (now - last >= 240) {
       last = now;
-      out.frames.push({ wall: Date.now(), time: video.currentTime, shown: meta.mediaTime, rate: video.playbackRate, paused: video.paused });
+      out.frames.push({ wall: Date.now(), time: video.currentTime, shown: meta.mediaTime, at: performance.timeOrigin + meta.expectedDisplayTime, rate: video.playbackRate, paused: video.paused });
     }
     video.requestVideoFrameCallback(frame(video));
   };
@@ -474,6 +641,18 @@ PAGE = r"""(() => {
 })();
 """
 
+# --reload: the page builds its player again in the same document, as e2e/scenarios/l3_13.py does (its kinds)
+RELOADER = r"""(() => {
+  if (window.__avReload || location.pathname.length < 2) return;
+  window.__avReload = true;
+  setTimeout(() => {
+    let result = null;
+    try { result = __RELOAD__; } catch (e) { result = { ok: false, why: String(e) }; }
+    window.__avPage.notes.push(Object.assign({ kind: "page reload", wall: Date.now() }, result));
+  }, Math.max(0, __AT__ - Date.now()));
+})();
+"""
+
 DRAIN_AV = """(() => { const a = window.__avPage; return a ? { appends: a.appends.splice(0), ts: a.ts.splice(0), notes: a.notes.splice(0), frames: a.frames.splice(0) } : null; })()"""
 
 
@@ -482,15 +661,26 @@ def stamp_name():
 
 
 def run(args):
+    if args.browser == 'brave':
+        # read by e2e/lib.py when it is imported
+        os.environ.setdefault('PURPLE_BROWSER', '/opt/brave-bin/brave')
+        if args.build:
+            os.environ['PURPLE_EXTENSION_BUILD'] = os.path.abspath(args.build)
+        os.environ.setdefault('PURPLE_EDGE_ARGS', '--autoplay-policy=no-user-gesture-required')
     import lib
     import soak
 
-    plan = {'start': 0} if args.arm == 'real' else {'start': int((time.time() + WARM_UP) * 1000), 'every': args.every, 'ad': args.ad, 'hold': args.hold, 'shapes': shapes(args.arm)}
+    plan = {'start': 0} if args.arm == 'real' else {'start': int((args.start or time.time() + WARM_UP) * 1000), 'every': args.every, 'ad': args.ad, 'hold': args.hold, 'shapes': shapes(args.arm), 'turns': args.turns, 'under': args.under}
     if args.cut:
         plan['cut'] = {'start': int((time.time() + WARM_UP) * 1000), 'every': args.cut_every, 'parts': [float(x) for x in args.cut.split(',')]}
     front = WORKER_FRONT.replace('__PLAN__', json.dumps(plan))
-    worker = front + '\n' + lib._read('worker-logger.js') + '\n' + lib.MSE_HOOK + '\n' + WORKER_BACK
-    lib.RECORDER = lib._read('recorder.js').replace('__WORKER_LOGGER__', json.dumps(worker)) + '\n' + lib.MSE_HOOK + '\n' + PAGE
+    worker = front + '\n' + lib._read('worker-logger.js') + '\n' + lib.MSE_HOOK + '\n' + WORKER_BACK.replace('__LATE__', str(args.late)).replace('__MARK__', json.dumps(args.mark)).replace('__TURNS__', json.dumps(args.turns)).replace('__UNDER__', json.dumps(args.under)) + '\n' + APPENDS
+    lib.RECORDER = lib._read('recorder.js').replace('__WORKER_LOGGER__', json.dumps(worker)) + '\n' + lib.MSE_HOOK + '\n' + PAGE + '\n' + APPENDS
+
+    if args.reload:
+        from scenarios import l3_13
+        kind, seconds = args.reload.split(':')
+        lib.RECORDER += '\n' + RELOADER.replace('__RELOAD__', l3_13.RELOAD % json.dumps(l3_13.KINDS[kind][0])).replace('__AT__', str(plan['start'] + int(float(seconds) * 1000)))
 
     drain = soak.drain
 
@@ -516,7 +706,7 @@ def run(args):
     settings = [('homeBackups', False)] if args.arm == 'other' else []
     settings += args.setting or []
     names = args.channel.split(',')
-    argv = [args.session, '--mode', 'extension', '--debug', '--browser', 'firefox', '--minutes', str(args.minutes),
+    argv = [args.session, '--mode', 'extension', '--debug', '--browser', 'firefox' if args.browser == 'firefox' else 'chromium', '--minutes', str(args.minutes),
             '--all-playlists', '--sound', '--out', args.out or stamp_name()]
     if args.hop:
         # the channels in turn, each left --hop seconds after its last break (or after it opened with none)
@@ -534,7 +724,7 @@ def run(args):
         argv += ['--quality', args.quality]
     for key, value in settings:
         argv += ['--setting', f'{key}={json.dumps(value)}']
-    if args.build:
+    if args.build and args.browser == 'firefox':
         argv += ['--build', args.build]
     if args.moz_log:
         argv += ['--moz-log', args.moz_log]
@@ -862,13 +1052,20 @@ def main():
     r = sub.add_parser('run')
     r.add_argument('session')
     r.add_argument('--channel', required=True)
-    r.add_argument('--arm', choices=('home', 'other', 'real'), required=True)
+    r.add_argument('--arm', choices=('home', 'other', 'flows', 'real'), required=True)
+    r.add_argument('--browser', choices=('firefox', 'brave'), default='firefox')
+    r.add_argument('--start', type=float, help='when the first written midroll comes (s since the epoch): the same for sessions side by side')
     r.add_argument('--minutes', type=float, default=5)
     r.add_argument('--hop', type=float, default=0, help='--channel a,b,c in turn, each left this many seconds after its last break')
     r.add_argument('--every', type=float, default=60)
     r.add_argument('--ad', type=float, default=16)
     r.add_argument('--hold', type=float, default=HOLD)
     r.add_argument('--quality', help="soak.py's: the player kept on one quality ('best' or a name); its own choice without it")
+    r.add_argument('--reload', metavar='KIND:SECONDS', help='the page builds its player again SECONDS after the first written midroll came: instance, token or soft')
+    r.add_argument('--mark', nargs='?', const='playlist', choices=('playlist', 'download'), help='an EXT-X-DISCONTINUITY where a stitch changes the numbers of the stream: by the last playlist given, or by the last segment the player downloaded')
+    r.add_argument('--turns', choices=('aligned', 'own'), help='inside a written break every playlist from another flow of the stream (four, one after the other at random): with the numbers Purple gives, or each on its own')
+    r.add_argument('--under', action='store_true', help="--turns in what Purple reads, not in what it gives: Purple's own handling of the change")
+    r.add_argument('--late', type=int, default=0, help="ms by which the playlist of the poll that restarts the player reaches it after Purple's pause and play")
     r.add_argument('--cut', help='segments cut short, one every --cut-every s: the shares of their bytes kept, e.g. 0.3,0.7')
     r.add_argument('--cut-every', type=float, default=10)
     r.add_argument('--setting', action='append', type=setting)
