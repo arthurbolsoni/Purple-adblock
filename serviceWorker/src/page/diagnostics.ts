@@ -98,7 +98,7 @@ const FIELDS: Record<DiagType, Record<string, Check>> = {
   error: { name: (value) => matching(ERROR_NAME)(value) ?? "Error", where: oneOf("playlist", "usher", "diagnostics") },
   backupTry: { backup: oneOf(...BACKUPS), outcome: oneOf(...OUTCOMES), status: httpStatus, ms: count },
   request: { what: oneOf("token", "usher", "playlist", "integrity"), status: httpStatus, backup: oneOf(...BACKUPS) },
-  avsync: { offset, moment: oneOf("breakStart", "breakEnd", "restart", "periodic") },
+  avsync: { offset, moment: oneOf("breakStart", "breakEnd", "restart", "backup", "again", "periodic") },
   quality: { name: either(matching(QUALITY), oneOf("auto")) },
   token: { hideAds: flag, showAds: flag, serverAds: flag, adblock: flag },
   conflict: { what: oneOf("worker", "fetch", "xhr"), when: oneOf("before", "after") },
@@ -188,9 +188,13 @@ export const LOAD_SAME_MS = 10_000;
 export const CSAI_ROLL_MS = 10_000;
 // the same failed request (what, status, backup) of a channel is written once in this long
 export const REQUEST_SAME_MS = 60_000;
-// the gap between the audio and the video buffered: measured this long after a break's start and end and after a
-// restart; written again every AV_PERIOD_MS while it is over AV_LIMIT_S
+// the gap between the audio and the video buffered: measured this long after a break's start and end, after a restart
+// and (T-878) after another source serves the break, once per source a break; written again every AV_PERIOD_MS while it
+// is over AV_LIMIT_S
 export const AV_DELAY_MS = 2000;
+// T-878: a reading over AV_LIMIT_S is taken again this long after it and written whatever it is, so the log tells an
+// append half done from tracks that stay apart
+export const AV_AGAIN_MS = 10_000;
 export const AV_PERIOD_MS = 300_000;
 export const AV_LIMIT_S = 0.5;
 // the player's quality: at most one entry in this long (the last one of the window at its end)
@@ -235,10 +239,12 @@ type Break = {
   silent: boolean;
   tried: Set<string>; // the backup types asked
   tries: Set<string>; // type and outcome already written
+  served: Set<string>; // the sources that served it, each with its avsync reading (T-878)
   firstCleanAt?: number;
   started: boolean; // breakStart written
   startTimer: unknown;
 };
+type AvMoment = "breakStart" | "breakEnd" | "restart" | "backup" | "again" | "periodic";
 type Hooked = Partial<Record<"worker" | "fetch" | "xhr", boolean>>;
 type Counters = { dropped: number; corrupted: number; total: number };
 type MediaState = {
@@ -376,6 +382,7 @@ export class Diagnostics {
           if (current) {
             current.backup = typeof event.playerType === "string" ? event.playerType : undefined;
             current.quality = qualityName(event.quality);
+            this.servedBy(current, current.backup);
           }
           return;
         // F-62 (T-877): the live archive serves the break; its first playlist in the break names its quality
@@ -383,6 +390,7 @@ export class Diagnostics {
           if (current) {
             current.backup = ARCHIVE;
             current.quality = qualityName(event.quality);
+            this.servedBy(current, ARCHIVE);
           }
           return;
         // the restart into the archive (count 1; without archiveUsed when the break already had it: its quality is then
@@ -674,6 +682,7 @@ export class Diagnostics {
   private load(worker: object, channel: string) {
     const now = this.now();
     const last = this.loads.get(channel);
+    this.dropAgain();
     this.media.loadAt = now;
     this.watch();
     if (last != null && now - last < LOAD_SAME_MS) return;
@@ -735,7 +744,7 @@ export class Diagnostics {
     const channel = this.workers.get(worker)?.channel || this.channel();
     const info = this.blocking.get(worker) ?? {};
     const silent = this.isWhitelisted(channel);
-    const current: Break = { start: this.now(), channel, info, replaced: 0, blanked: 0, restarts: 0, passed: false, silent, tried: new Set(), tries: new Set(), started: false, startTimer: null };
+    const current: Break = { start: this.now(), channel, info, replaced: 0, blanked: 0, restarts: 0, passed: false, silent, tried: new Set(), tries: new Set(), served: new Set(), started: false, startTimer: null };
     this.current = current;
     if (silent) return;
     this.scheduleAv("breakStart");
@@ -923,10 +932,19 @@ export class Diagnostics {
     return audioEnd == null || videoEnd == null || !Number.isFinite(audioEnd - videoEnd) ? null : audioEnd - videoEnd;
   }
 
-  // the gap AV_DELAY_MS after the moment; a moment again before then measures once, after the last
-  private scheduleAv(moment: "breakStart" | "breakEnd" | "restart") {
+  // T-878: another source serves the break: the gap at its first segments
+  private servedBy(current: Break, source: string | undefined) {
+    if (!source || current.silent || current.served.has(source)) return;
+    current.served.add(source);
+    this.scheduleAv("backup");
+  }
+
+  // the gap AV_DELAY_MS after the moment (AV_AGAIN_MS for `again`); a moment again before then measures once, after the
+  // last. Sources that take turns do not put off the reading due (`backup`)
+  private scheduleAv(moment: AvMoment) {
     if (!this.enabled) return;
     const previous = this.avTimers.get(moment);
+    if (previous != null && moment === "backup") return;
     if (previous != null) this.timers.clearTimeout(previous);
     this.avTimers.set(
       moment,
@@ -936,13 +954,19 @@ export class Diagnostics {
             this.avTimers.delete(moment);
             this.measureAv(moment);
           }),
-        AV_DELAY_MS,
+        moment === "again" ? AV_AGAIN_MS : AV_DELAY_MS,
       ),
     );
   }
 
+  // a new load's player has other buffers: the reading due for the old one's is dropped
+  private dropAgain() {
+    this.timers.clearTimeout(this.avTimers.get("again"));
+    this.avTimers.delete("again");
+  }
+
   // `periodic`: written only while the gap is over AV_LIMIT_S
-  private measureAv(moment: "breakStart" | "breakEnd" | "restart" | "periodic") {
+  private measureAv(moment: AvMoment) {
     if (!this.enabled) return;
     const video = this.mainVideo();
     const gap = video ? this.avOffset(video) : null;
@@ -955,6 +979,7 @@ export class Diagnostics {
     this.av.bad = bad;
     if (moment === "periodic" && !bad) return;
     this.add("avsync", bad ? "warn" : "info", { offset: gap, moment });
+    if (bad && moment !== "again" && moment !== "periodic") this.scheduleAv("again");
   }
 
   // ---- the main <video>

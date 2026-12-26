@@ -932,15 +932,85 @@ describe("the audio and the video buffered (avsync)", () => {
   test("every 5 min while it is over 0.5 s; not once it is back under", () => {
     const { page, video, buffers } = playing();
     page.diagnostics.purpleRestart();
-    page.clock.advance(2000);
+    page.clock.advance(12_000); // the reading after the restart, and the one 10 s after it (T-878)
     page.play(video, 300_000);
     buffers[1].buffered = ranges([0, 9.4]);
     page.play(video, 300_000);
     page.play(video, 300_000);
     expect(avsync(page).map(([, data]: any) => [data.moment, data.offset])).toEqual([
       ["restart", 0.8],
+      ["again", 0.8],
       ["periodic", 0.8],
     ]);
+  });
+
+  // T-878 (#114): in a viewer's log the one reading inside each break came before the backup that served it to its end
+  test("2 s after another source serves the break (a backup type, the archive): one reading per source a break", () => {
+    const { page, buffers } = playing(TS, 9, 9.25);
+    const w = {};
+    const serve = (type: string, fields = {}) => page.diagnostics.workerEvent(w, event(type, fields));
+    page.diagnostics.adState(w, true, { kind: "stitched" });
+    page.clock.advance(3000);
+    serve("backupUsed", { playerType: "site" });
+    page.clock.advance(1999);
+    expect(avsync(page).length).toBe(1);
+    page.clock.advance(1);
+    serve("backupUsed", { playerType: "site" });
+    page.clock.advance(3000);
+    buffers[1].buffered = ranges([0, 9.2]);
+    serve("backupUsed", { playerType: "channel_home_live" });
+    page.clock.advance(3000);
+    serve("backupUsed", { playerType: "site" });
+    page.clock.advance(3000);
+    serve("archiveUsed", { quality: "1080p60" });
+    page.clock.advance(3000);
+    page.diagnostics.adState(w, false);
+    page.clock.advance(2000);
+    // the next break reads each source again
+    page.diagnostics.adState(w, true, { kind: "stitched" });
+    serve("backupUsed", { playerType: "site" });
+    page.clock.advance(2000);
+    expect(avsync(page)).toEqual([
+      ["info", { offset: -0.25, moment: "breakStart" }],
+      ["info", { offset: -0.25, moment: "backup" }],
+      ["info", { offset: -0.05, moment: "backup" }],
+      ["info", { offset: -0.05, moment: "backup" }],
+      ["info", { offset: -0.05, moment: "breakEnd" }],
+      ["info", { offset: -0.05, moment: "breakStart" }],
+      ["info", { offset: -0.05, moment: "backup" }],
+    ]);
+  });
+
+  test("sources that take turns faster than a reading: the reading due is not put off", () => {
+    const { page } = playing(TS, 9, 9.25);
+    const w = {};
+    page.diagnostics.adState(w, true, { kind: "stitched" });
+    page.clock.advance(2000);
+    for (const type of ["site", "popout", "embed", "frontpage"]) {
+      page.diagnostics.workerEvent(w, event("backupUsed", { playerType: type }));
+      page.clock.advance(1000);
+    }
+    expect(avsync(page).map(([, data]: any) => data.moment)).toEqual(["breakStart", "backup", "backup"]);
+  });
+
+  test("10 s after a reading over 0.5 s: read again and written, whatever it is; not after one under it, nor across a load", () => {
+    const { page, buffers } = playing();
+    page.diagnostics.purpleRestart();
+    page.clock.advance(11_999);
+    expect(avsync(page)).toEqual([["warn", { offset: 0.8, moment: "restart" }]]);
+    buffers[1].buffered = ranges([0, 9.3]);
+    page.clock.advance(1);
+    expect(avsync(page).slice(1)).toEqual([["info", { offset: 0.1, moment: "again" }]]);
+    page.diagnostics.purpleRestart();
+    page.clock.advance(30_000);
+    expect(avsync(page).slice(2)).toEqual([["info", { offset: 0.1, moment: "restart" }]]);
+
+    const reloaded = playing();
+    reloaded.page.diagnostics.purpleRestart();
+    reloaded.page.clock.advance(3000);
+    reloaded.page.diagnostics.workerEvent({}, event("channelLoaded"));
+    reloaded.page.clock.advance(30_000);
+    expect(avsync(reloaded.page).map(([, data]: any) => data.moment)).toEqual(["restart"]);
   });
 
   test("one SourceBuffer for both tracks (fMP4), or a whitelisted channel's break: nothing", () => {
