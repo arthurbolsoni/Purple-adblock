@@ -1082,11 +1082,12 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - Tests: level 3 (`free_stream_probe.py watch --profile login2-copy`)
 
 ### T-876 Audio desync after midrolls served by the home types, on 2.10.0 (#114)
-- [ ] Status · F-25 · F-28 · F-38 · F-43 · T-860 · open: seen in one viewer's log, the cause not found ([finding](findings/2026-12-26-desync-after-home-backups.md)). Two stitched midrolls on `/channel-cu` (Firefox 162, TS, 1080p60), each served to its end by `channel_home_live` or `dashboard`, then F-28's restart (`segmentRepeat`, 1) at F-38's release; 2 s later the audio's buffered end was 0.04 s after the video's in the first and 0.58 s before it in the second; a new `load` 19 s after each. Not T-839's holes: no still, no `gapJump`.
+- [ ] Status · F-25 · F-28 · F-38 · F-43 · T-860 · open: not reproduced, the cause not found ([finding](findings/2026-12-26-desync-after-home-backups.md)). A viewer's log (Firefox 162 on Windows, TS, 1080p60): two stitched midrolls on `/channel-cu`, each served to its end by `channel_home_live` or `dashboard`, then F-28's restart (`segmentRepeat`, 1) at F-38's release; 2 s later the audio's buffered end was 0.04 s after the video's in the first and 0.58 s before it in the second; a new `load` 19 s after each. 2026-12-26, Firefox 162 on Linux, 60 restarts at breaks written in the log's shape and at Twitch's own, `homeBackups` on and off: the picture within 0.04 s of the sound after every one, by the media's own timestamps; the audio output's clock right too. The home types serve the same files as the others (B-078) and the stream's own tracks are in step through the log's minutes.
 - Origin: issue #114, a second viewer's comment of 2026-12-24.
-- What to check: on Firefox, a TS channel, midrolls with the home types first (`backupPlayerTypes`) against `homeBackups` off: each SourceBuffer's appends and buffered ends through the break and for 30 s after it (`av_buffer_probe.py`), the live number of each segment fetched (`time_order_probe.py`); the same with `earlyAdRelease` off. A new log from a build with T-877.
+- What to check: the same runs on Firefox on Windows, whose audio output is another one (`av_content_probe.py`, `--moz-log` for the audio clock). A new log from a build with T-877 and T-878: `avsync moment=again` says whether the tracks stay apart, `moment=backup` whether they part inside the break.
+- Proposed, the maintainer's decision: the page's playlist renumbered for the rest of the load (its `MEDIA-SEQUENCE` line moved) where F-28 pauses and plays the player at the end of a midroll. No 0.8 s stop at each one and no pause and play, after which Firefox has open bugs with the sound (2095362, 2059006); but playlists without ads would no longer go out as Twitch sent them (rule 3). Behind a setting.
 - Done when: the cause is in the finding, with a fix that has a failing test first if it is Purple's.
-- Tests: soak (Firefox), level 1 once the path is known
+- Tests: `av_content_probe.py` (Firefox), level 1 once the path is known
 
 ### T-877 Backup types and the live archive missing from the diagnostic log
 - [x] Status · F-31 · F-35 · F-41 · F-43 · F-62 · done 2026-12-26: Purple's, in the log only (no effect on blocking). The log's list of backup types did not have `channel_home_live`, `dashboard` and `autoplay~anon`, so a break one of them served had no `backupTry` line for it and no `backup` on `breakEnd`, and their failed requests no name; F-62's events had no line. Now every type Purple asks by default is named, a break the archive served says `backup=archive`, and its restarts are `restart why=archiveIn` and `archiveOut`.
@@ -1099,6 +1100,20 @@ Odd behaviors seen in the runs. Each task ends with its cause in a finding (and 
 - Origin: T-876.
 - Done when: the log tells an append half done from tracks that stay apart, and covers every source of a break.
 - Tests: TS-878
+
+### T-879 The numbering of an earlier break kept in a chain of breaks
+- [ ] Status · F-23 · F-24 · F-28 · F-38 · B-054 · B-066 · open: Purple's, seen in T-876's written breaks and at level 1 (`docs/findings/probes/chained_breaks_probe.ts`). `sequenceShifts` (F-23) is cleared at a poll without ads and at the first release of a break (F-38), told by `releaseMark`, which only a poll without ads sets back to 0. When stitched breaks follow each other before Twitch drops the block of the one before, no poll is without ads: from the third break on, the backup is numbered with an earlier break's shift, the player skips a live segment (a 2 s hole, F-33 moves over it) or F-24 and F-28 restart it up to three times in 1.6 s. Two breaks in a row are numbered right.
+- Origin: 2026-12-26, T-876's runs (a break every 30 s, the block held 24 s).
+- What to check: how often three breaks come that close on Twitch (B-039 has a preroll that goes on into a midroll).
+- Done when: a failing test first (the probe's chain), then a stitched ad that starts after the release mark starts a new break: the shifts and the mark cleared.
+- Tests: level 1 (`polls.spec.ts`)
+
+### T-880 A restart into the live archive for one poll, right before a break ends
+- [ ] Status · F-38 · F-62 · open: seen in T-876's written breaks: the last poll before F-38's release finds every backup with ads, so F-62 restarts the player into the archive, and the release restarts it out of it 0.05 to 0.18 s later (3 times in 2 sessions).
+- Origin: 2026-12-26, T-876's runs.
+- What to check: whether the archive can wait when the playlist is marked live again (the release comes with the second live segment, 4 s after the marker), against the seconds of blank segments that wait would give.
+- Done when: no restart into the archive in the seconds before a release, or the reason it is better kept.
+- Tests: level 1 (`archive.int.spec.ts`)
 
 ## Open decisions
 
