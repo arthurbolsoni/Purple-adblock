@@ -113,13 +113,13 @@ None of them is shown to be this report's.
   player puts the sound and the picture of the same moment together.
 - `homeBackups` makes no difference: the media is the same file.
 - Not the stream: its own tracks are in step through the log's minutes.
-- Two faults of Purple's found on the way, neither of them the report's: T-879 and T-880.
+- Two faults of Purple's found on the way, neither of them the report's: T-879, fixed the same day, and T-880.
 
 ## Open
 
 - Firefox on Windows, the viewer's system, was not run: its audio output is another one (T-876).
 - Whether the -0.58 s stayed. A log from a build with T-878 has `avsync moment=again` 10 s later, and `moment=backup` at
   each source.
-- A break that ends without a restart. The page's playlist could keep the player's numbers for the rest of the load
-  (moving its `MEDIA-SEQUENCE` line) where F-28 pauses and plays: no 0.8 s stop at each midroll's end, and no pause and play
-  for a browser to get wrong. It would edit playlists without ads (rule 3), so it is the maintainer's decision.
+- A piece of another stream between the live ones: the maintainer has seen the sound come apart from the picture after one,
+  on Firefox and never on Chromium. No run here had it: none of the 959 segments the player got in eight sessions was on
+  another timeline than the channel's (T-876).

@@ -62,6 +62,9 @@ export function liveResumeAt(text: string): number {
   return after.length ? Math.min(...after) : 0;
 }
 
+// Whether a stitched ad starts after `mark`, the live marker's time of a release: another break (T-879).
+export const stitchedAdAfter = (text: string, mark: number): boolean => marks(text).lastAd > mark;
+
 // how far before the live marker a live segment's PROGRAM-DATE-TIME can be and still count as after it
 const MARK_SLACK_MS = 500;
 

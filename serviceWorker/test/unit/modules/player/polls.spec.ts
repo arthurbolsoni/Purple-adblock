@@ -135,7 +135,8 @@ const contentAt = (text: string, number: number, player: Player): number | null 
 type Poll = { page: string; backup: string; ms: number };
 
 // the polls through one Player, with a player that asks for the number after the last one it fetched. Returns what it
-// fetched again (a live segment at or behind the newest it already had) and how many times Purple restarted it.
+// fetched again (a live segment at or behind the newest it already had), the live segments it went past without getting
+// them, and how many times Purple restarted it.
 const play = async (polls: Poll[]) => {
   let now = T0 + 1_000_000;
   setSystemTime(now);
@@ -143,6 +144,7 @@ const play = async (polls: Poll[]) => {
   let have = -1; // the last number the player fetched
   let haveLive = -1; // the newest live segment on its timeline
   const again: number[] = [];
+  const skipped: number[] = [];
   let restarts = 0;
   for (const poll of polls) {
     now += poll.ms;
@@ -161,6 +163,7 @@ const play = async (polls: Poll[]) => {
     for (let n = have + 1; n <= newest; n++) {
       const live = contentAt(out, n, player);
       if (live == null) continue;
+      for (let missed = haveLive + 1; missed < live; missed++) skipped.push(missed);
       if (live <= haveLive) again.push(live);
       else haveLive = live;
     }
@@ -168,7 +171,7 @@ const play = async (polls: Poll[]) => {
     // number after it, it does not go back
     have = Math.max(have, newest);
   }
-  return { again, restarts };
+  return { again, skipped, restarts };
 };
 
 describe("T-832: the end of a break whose last playlists were the page's", () => {
@@ -268,6 +271,50 @@ describe("T-833: F-28 after a playlist that ends below the player's last number"
     ]);
     expect(again).toEqual([]);
     expect(restarts).toBe(0);
+  });
+});
+
+describe("T-879: stitched breaks that follow each other before Twitch drops the block of the one before", () => {
+  // the page's timeline: live segments up to 19, then 4 breaks with 4 live segments after each. A break has 4 ad
+  // segments over 3 live ones, so the page numbers the stream one further ahead after it (B-054). F-38 releases each
+  // block (its live marker is in, B-066), and with the next ads in the window by then no playlist is without ads
+  type Item = { live?: number; ad?: number; edge: number }; // `ad`: its break; `edge`: the stream's newest live number
+  const BREAKS = 4;
+  const items: Item[] = Array.from({ length: 19 }, (_, i) => ({ live: i + 1, edge: i + 1 }));
+  const starts: number[] = [];
+  for (let edge = 20; starts.length < BREAKS; ) {
+    const ad = starts.push(edge) - 1;
+    for (const newest of [edge, edge + 1, edge + 2, edge + 2]) items.push({ ad, edge: newest });
+    edge += 3;
+    for (let i = 0; i < 4; i++, edge++) items.push({ live: edge, edge });
+  }
+  const iso = (n: number) => new Date(T0 + n * 2000).toISOString();
+
+  // the page's playlist when `last` is its newest segment: 8 segments, an ad block kept whole
+  const page = (last: number) => {
+    let first = last - 7;
+    while (items[first].ad != null && items[first - 1].ad === items[first].ad) first--;
+    const lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:6", `#EXT-X-MEDIA-SEQUENCE:${first}`];
+    if (items[first].live != null) lines.push(`#EXT-X-TWITCH-LIVE-SEQUENCE:${items[first].live}`);
+    let inAds = false;
+    items.slice(first, last + 1).forEach((item, i) => {
+      if (item.ad != null && !inAds) {
+        const start = iso(starts[item.ad]);
+        lines.push(`#EXT-X-DATERANGE:ID="stitched-ad-${item.ad}",CLASS="twitch-stitched-ad",START-DATE="${start}",DURATION=6.000`);
+        lines.push(`#EXT-X-DATERANGE:ID="source-${item.ad}",CLASS="twitch-stream-source",START-DATE="${start}",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="Amazon|AD"`, "#EXT-X-DISCONTINUITY");
+      } else if (item.live != null && inAds) {
+        lines.push(`#EXT-X-DATERANGE:ID="live-${item.live}",CLASS="twitch-stream-source",START-DATE="${iso(item.live)}",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE="live"`);
+        lines.push("#EXT-X-DISCONTINUITY", `#EXT-X-TWITCH-LIVE-SEQUENCE:${item.live}`);
+      }
+      inAds = item.ad != null;
+      lines.push(`#EXT-X-PROGRAM-DATE-TIME:${iso(item.live ?? item.edge)}`, `#EXTINF:2.000,${inAds ? "Amazon|AD" : "live"}`, `https://seg.example/${inAds ? `ad-${first + i}` : `live-${item.live}`}.ts`);
+    });
+    return lines.join("\n");
+  };
+
+  test("each break's backup is numbered as the page numbers the stream by then: no live segment skipped or fetched again, one restart a break", async () => {
+    const polls = items.slice(16).map((item, i) => ({ page: page(16 + i), backup: playlist(item.edge), ms: 2000 }));
+    expect(await play(polls)).toEqual({ again: [], skipped: [], restarts: BREAKS });
   });
 });
 

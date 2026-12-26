@@ -6,7 +6,9 @@
 // block stays 14 to 38 s after the ads; B-039: a preroll that goes on into a midroll). Each break has one ad segment
 // more than the live segments it covers, so the page numbers the stream one further ahead after it (B-054). A clean
 // backup numbers the stream by its live numbers. Printed per poll: the numbers the player gets against the live ones,
-// and what a player that asks for the number after its last one misses or gets again.
+// and what a player that goes on with the first number listed past its last one misses or gets again (with a playlist
+// that starts further ahead, twitch.tv's player did so, 2026-12-26). Before T-879's fix: a live segment skipped in the
+// third break, segments again without a restart at its end and the fourth's.
 import { Player } from "../../../serviceWorker/src/modules/player/player";
 import { StreamType } from "../../../serviceWorker/src/modules/stream/interface/stream.enum";
 
@@ -78,7 +80,7 @@ for (let last = START - 3; last < items.length; last++) {
   const uris = given.filter((l) => l && !l.startsWith("#"));
   const listed = uris.map((uri, i) => ({ number: sequence + i, live: Number(/(?:live|backup)-(\d+)\.ts/.exec(uri)?.[1] ?? NaN) })).filter((s) => !Number.isNaN(s.live));
   const restarted = events.some((e) => /segmentRepeat|sequenceRestart/.test(e));
-  const next: { number: number; live: number } | undefined = had && !restarted ? listed.find((s) => s.number === had!.number + 1) : undefined;
+  const next: { number: number; live: number } | undefined = had && !restarted ? listed.find((s) => s.number > had!.number) : undefined;
   const step = next && had ? next.live - had.live : null;
   const newest = listed[listed.length - 1];
   if (newest && (!had || restarted || newest.number > had.number)) had = newest;

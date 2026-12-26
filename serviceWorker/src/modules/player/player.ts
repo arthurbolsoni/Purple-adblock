@@ -7,7 +7,7 @@ import { blankAds, mergeWithBackups, readSegments, resolveUri, stripAdDateranges
 import { AdClass, detectAds, isCleanBackup, isStitchedMarker } from "./ad-detector";
 import { AdBreak } from "./ad-break";
 import { breakDetails } from "./break-info";
-import { liveMarkerOver, releaseHeldAds } from "./early-release";
+import { liveMarkerOver, releaseHeldAds, stitchedAdAfter } from "./early-release";
 import { scrubAdMarkup } from "./ad-markup";
 import { FastAutoplay } from "./fast-autoplay";
 import { EARLY_RELOAD_POLLS, EarlyReload, podLength } from "./early-reload";
@@ -392,17 +392,9 @@ export class Player {
     if (!ads) {
       this.setBlocking(false);
       this.scope.logger("Stream is free");
-      this.freeStream = false;
       // F-23: the page's numbering outside breaks; inside a break the page's own numbers move (B-054)
       this.pageSequence = sequenceReference(text) ?? this.pageSequence;
-      this.sequenceShifts.clear();
-      // F-38: the break is over
-      this.releaseMark = 0;
-      this.heldBackups.clear();
-      this.backupMarks = new WeakMap();
-      this.fastAutoplay.breakOver();
-      this.earlyReload.breakOver();
-      this.archiveBase = null;
+      this.breakOver();
       return fromPage(text);
     }
     if (over) {
@@ -510,8 +502,12 @@ export class Player {
   // ends at the first such poll; the reload of F-15 is skipped for a released break, as the reference script's
   // EarlyReleaseSkipReload.
   // Later polls of the break are released too while no new stitched ad starts, also once the marker left the window.
+  // T-879: a stitched ad that starts after the mark is another break. When breaks follow each other before Twitch drops
+  // the block of the one before, no playlist is without ads between them, and the shifts of F-23 kept from an earlier
+  // break numbered the backup behind the page: the player went past a live segment, or got some again
   private releaseHeld(text: string, url: string): Given | null {
     if (this.setting?.earlyAdRelease === false) return null;
+    if (this.releaseMark && stitchedAdAfter(text, this.releaseMark)) this.breakOver();
     const release = releaseHeldAds(text, RELEASE_LIVE_SEGMENTS, this.releaseMark);
     if (!release) return null;
     const first = !this.releaseMark;
@@ -530,6 +526,18 @@ export class Player {
       this.emit({ type: "earlyRelease", count: release.dropped });
     }
     return fromPage(release.text);
+  }
+
+  // what a break keeps for its own polls goes: at a playlist without ads, or at the ads of another break (T-879)
+  private breakOver() {
+    this.freeStream = false;
+    this.sequenceShifts.clear();
+    this.releaseMark = 0;
+    this.heldBackups.clear();
+    this.backupMarks = new WeakMap();
+    this.fastAutoplay.breakOver();
+    this.earlyReload.breakOver();
+    this.archiveBase = null;
   }
 
   // F-38 (T-849): a backup whose own stitched ads are over, without its held block, when that leaves it clean; per

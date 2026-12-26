@@ -293,7 +293,7 @@ describe("F-38, F-39: a break whose held block is released", () => {
   });
 
   test("a new stitched ad after the release is a new break", async () => {
-    const { player, states } = setup();
+    const { player, states, types } = setup();
     await player.onFetch(live(499, -400), MAIN);
     await player.onFetch(held({ live: 0 }), MAIN);
     await player.onFetch(held({ live: 2 }), MAIN);
@@ -303,6 +303,32 @@ describe("F-38, F-39: a break whose held block is released", () => {
     const given = await player.onFetch(next, MAIN);
     expect(uris(given)).toEqual(uris(live(510)));
     expect(states).toEqual([true, false, true]);
+    // T-879: with a release of its own
+    await player.onFetch(held({ seq: 110, ads: 3, live: 2, live0: 511, start: 40 }), MAIN);
+    expect(states).toEqual([true, false, true, false]);
+    expect(types().filter((type) => type === "earlyRelease")).toHaveLength(2);
+  });
+
+  // T-879: the archive's numbers (F-62) are kept through one break only
+  test("a new stitched ad after the release: the archive is numbered after the player's last number again", async () => {
+    const ARCHIVE = "https://archive.example/chunked/index-dvr.m3u8";
+    const archive = ["#EXTM3U", "#EXT-X-TARGETDURATION:12", "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-MEDIA-SEQUENCE:0", ...[0, 1, 2].flatMap((n) => ["#EXTINF:10.000,", `${n}.ts`])].join("\n");
+    // every backup has ads: the archive serves both breaks
+    const { player, events } = setup({}, () => held({ seq: 300, ads: 4, live: 0 }));
+    const stream = player.currentStream();
+    const request = (player as any).scope.request;
+    (player as any).scope.request = (url: string) => (url === ARCHIVE ? Promise.resolve(new Response(archive)) : request(url));
+    (stream as any).archive = { pick: () => ({ url: ARCHIVE, quality: "1080p60" }) };
+    const numbered = async (page: string) => numbers(await player.onFetch(page, MAIN));
+    const last = (map: Map<string, number>) => Math.max(...map.values());
+
+    const before = await numbered(live(499, -400));
+    const first = await numbered(held({ live: 0 }));
+    expect([...first]).toEqual([["https://archive.example/chunked/1.ts", last(before) + 1], ["https://archive.example/chunked/2.ts", last(before) + 2]]);
+    const released = await numbered(held({ seq: 100, live: 6 }));
+    const second = await numbered(held({ seq: 111, ads: 3, live: 0, start: 40, marker: false }));
+    expect([...second]).toEqual([["https://archive.example/chunked/1.ts", last(released) + 1], ["https://archive.example/chunked/2.ts", last(released) + 2]]);
+    expect(events.filter((event) => event.type === "archiveUsed")).toHaveLength(2);
   });
 
   test("a backup whose own stitched ads are over is used without its held block", async () => {
