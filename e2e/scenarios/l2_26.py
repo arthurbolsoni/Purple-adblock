@@ -21,7 +21,7 @@ import os
 from scenarios import Check
 from scenarios import level2
 from scenarios.l2_09 import longest_still
-from scenarios.l2_13 import again, lags, live_requests
+from scenarios.l2_13 import again, end_gap, lags, live_requests
 
 ID = 'L2-26'
 TITLE = "the stitch at a break's end marked in place of a restart (F-65, T-881)"
@@ -52,7 +52,7 @@ async def one(session, name):
     detail = {'marks': [e.get('count') for e in w.events('stitchMarked')], 'repeats': [e.get('count') for e in w.events('segmentRepeat')],
               'otherRestarts': [e['type'] for e in w.events() if e['type'] in ('sequenceRestart', 'blankRestart', 'archiveRestart')],
               'released': [e.get('count') for e in w.events('earlyRelease')], 'backups': sorted({e.get('playerType') for e in w.events('backupUsed')}),
-              'again': [r['segment'] for r in again(live_requests(w.log))], 'lagTail': lag[-8:], 'lagTailMin': min(lag[-8:], default=None),
+              'again': [r['segment'] for r in again(live_requests(w.log))], 'lagTail': lag[-8:], 'endGap': end_gap(lag),
               'pauses': len(w.worker_pauses()), 'longestStill': longest_still(w.samples[5:]), 'latency': [s.get('latency') for s in w.samples[20::10]],
               'samples': [s.get('currentTime') for s in w.samples]}
     return w, detail
@@ -62,7 +62,7 @@ async def run(session):
     checks = []
     for name in (os.environ.get('L2_26_RUNS') or ','.join(RUNS)).split(','):
         w, d = await one(session, name)
-        together = d['lagTailMin'] is not None and d['lagTailMin'] > -1.0
+        together = d['endGap'] is not None and d['endGap'] > -1.0
         checks += [Check(f'{name}: {c.name}', c.ok, c.detail, c.skipped) for c in level2.base_checks(w)]
         checks += [
             Check(f'{name}: the break served by a backup, its block released, no ad segment requested from sim/',

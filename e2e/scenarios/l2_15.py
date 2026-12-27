@@ -19,7 +19,7 @@ import re
 from scenarios import Check
 from scenarios import level2
 from scenarios.l2_09 import longest_still
-from scenarios.l2_13 import again, lags, live_requests
+from scenarios.l2_13 import again, end_gap, lags, live_requests
 
 ID = 'L2-15'
 TITLE = 'midroll merged from backups with the page playlist dated earlier'
@@ -39,11 +39,11 @@ async def run(session):
     repeated = again(requests)
     lag = lags(w.state.get('mse') or [])
     merged = [e.get('count') for e in w.events('segmentsReplaced')]
-    detail = {'again': repeated, 'merged': merged, 'blank': len(w.events('blankInserted')), 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None, 'lagEnd': min(lag[-8:]) if lag else None,
+    detail = {'again': repeated, 'merged': merged, 'blank': len(w.events('blankInserted')), 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None, 'endGap': end_gap(lag),
               'backups': [e.get('playerType') for e in w.events('backupUsed')][:12], 'restarts': [e.get('count') for e in w.events('segmentRepeat')],
               'back': [e.get('count') for e in w.events('sequenceRestart')], 'longestStill': longest_still(w.samples[5:]), 'requests': [r[1:] for r in requests][-40:]}
     # at the end of the run: a blank segment (F-14) leaves the two ends apart for a moment, a segment fetched again for good
-    apart = bool(lag) and min(lag[-8:]) < -1.0
+    apart = bool(lag) and end_gap(lag) < -1.0
     # the playlists given with segments of more than one token (the page's own and a backup's): number -> session/segment
     mixed = []
     for p in w.state.get('playlists') or []:

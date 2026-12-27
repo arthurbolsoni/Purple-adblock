@@ -14,7 +14,7 @@ import os
 from scenarios import Check
 from scenarios import level2
 from scenarios.l2_09 import longest_still
-from scenarios.l2_13 import again, lags, live_requests
+from scenarios.l2_13 import again, end_gap, lags, live_requests
 
 ID = 'L2-14'
 TITLE = "page playlist numbered further ahead after the break"
@@ -29,13 +29,12 @@ async def run(session):
     w = await level2.watch(session, SCENARIO, WATCH)
     restart = json.loads(os.environ.get('L2_SETTINGS') or '{}').get('restartOnRepeat') is not False
     lag = lags(w.state.get('mse') or [])
-    tail = lag[-8:]
     repeats = [e.get('count') for e in w.events('segmentRepeat')]
-    detail = {'restartOnRepeat': restart, 'repeats': repeats, 'again': again(live_requests(w.log)), 'lagTailMin': min(tail) if tail else None,
+    detail = {'restartOnRepeat': restart, 'repeats': repeats, 'again': again(live_requests(w.log)), 'endGap': end_gap(lag),
               'lagMin': min(lag) if lag else None, 'shifts': [e.get('count') for e in w.events('sequenceShifted')],
               'restarts': [e.get('count') for e in w.events('sequenceRestart')], 'pauses': len(w.worker_pauses()),
               'longestStill': longest_still(w.samples[5:]), 'samples': [s.get('currentTime') for s in w.samples]}
-    together = bool(tail) and min(tail) > -1.0
+    together = bool(lag) and end_gap(lag) > -1.0
     return level2.base_checks(w) + [
         Check('no ad segment requested from sim/', not w.ad_segments_requested(), {'ads': w.ad_segments_requested()[:5]}),
         Check('the break handled with a backup', bool(w.events('backupUsed')), detail),

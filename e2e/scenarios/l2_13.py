@@ -12,6 +12,7 @@ sim/ and the audio and video SourceBuffer ends (e2e/mse-hook.js) go in the detai
 import json
 import os
 import re
+import statistics
 
 from scenarios import Check
 from scenarios import level2
@@ -71,16 +72,23 @@ def lags(mse, quiet=300):
     return out
 
 
+def end_gap(lag):
+    """The gap the run ends with: the median of the last 8 deliveries, None without any. A segment fetched again moves
+    every one after it; on a slow machine one alone can be read with the sound of a segment still to come (GitHub
+    Actions, 2026-12-27: 1 of 30, 2.04 s, in a run that ended at 0.06 s)."""
+    return round(statistics.median(lag[-8:]), 3) if lag else None
+
+
 async def run(session):
     w = await level2.watch(session, SCENARIO, WATCH)
     by_live = json.loads(os.environ.get('L2_SETTINGS') or '{}').get('alignByLiveSequence') is not False
     requests = live_requests(w.log)
     repeated = again(requests)
     lag = lags(w.state.get('mse') or [])
-    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None,
+    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None, 'endGap': end_gap(lag),
               'shifts': [e.get('count') for e in w.events('sequenceShifted')], 'backups': [e.get('playerType') for e in w.events('backupUsed')][:10],
               'longestStill': longest_still(w.samples[5:]), 'requests': [r[1:] for r in requests][-40:]}
-    apart = bool(lag) and min(lag) < -1.0
+    apart = bool(lag) and end_gap(lag) < -1.0
     return level2.base_checks(w) + [
         Check('no ad segment requested from sim/', not w.ad_segments_requested(), {'ads': w.ad_segments_requested()[:5]}),
         Check('the break handled with a backup', bool(w.events('backupUsed')), detail),
