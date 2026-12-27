@@ -29,7 +29,7 @@ async def run(session):
     w = await level2.watch(session, SCENARIO, WATCH)
     restart = json.loads(os.environ.get('L2_SETTINGS') or '{}').get('restartOnRepeat') is not False
     lag = lags(w.state.get('mse') or [])
-    tail = lag[-20:]
+    tail = lag[-8:]
     repeats = [e.get('count') for e in w.events('segmentRepeat')]
     detail = {'restartOnRepeat': restart, 'repeats': repeats, 'again': again(live_requests(w.log)), 'lagTailMin': min(tail) if tail else None,
               'lagMin': min(lag) if lag else None, 'shifts': [e.get('count') for e in w.events('sequenceShifted')],

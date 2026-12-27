@@ -47,18 +47,26 @@ def again(requests):
     return out
 
 
-def lags(mse):
-    """Audio end minus video end after each append, from the SourceBuffers e2e/mse-hook.js saw in the page's player."""
+def lags(mse, quiet=300):
+    """Audio end minus video end each time the page's player has put a delivery in (no other append for `quiet` ms), from
+    the SourceBuffers e2e/mse-hook.js saw. Inside a delivery the two ends are apart for a moment, by 2 s on Chromium,
+    which appends a segment's sound and then its picture, and by up to 1.2 s on Firefox, which gets them in pieces; at
+    its end both browsers have the same gap: 0.01 to 0.07 s, or a segment more when one was fetched again."""
     kinds, ends, out = {}, {}, []
+    appends = [r['at'] for r in mse if r['op'] == 'append']
+    seen = 0
     for r in mse:
         key = (r.get('scope'), r['sb'])
         if r['op'] == 'add':
             kinds[key] = 'audio' if 'mp4a' in r.get('type', '') and 'avc1' not in r.get('type', '') else 'video' if 'avc1' in r.get('type', '') and 'mp4a' not in r.get('type', '') else 'both'
             continue
-        if r['op'] != 'append' or not r.get('ranges') or kinds.get(key) not in ('audio', 'video'):
+        if r['op'] != 'append':
+            continue
+        seen += 1
+        if not r.get('ranges') or kinds.get(key) not in ('audio', 'video'):
             continue
         ends[kinds[key]] = r['ranges'][-1][1]
-        if len(ends) == 2:
+        if len(ends) == 2 and (seen == len(appends) or appends[seen] - r['at'] >= quiet):
             out.append(round(ends['audio'] - ends['video'], 3))
     return out
 
@@ -69,11 +77,10 @@ async def run(session):
     requests = live_requests(w.log)
     repeated = again(requests)
     lag = lags(w.state.get('mse') or [])
-    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None, 'lagTailMin': min(lag[-20:], default=None),
+    detail = {'byLive': by_live, 'again': repeated, 'lagFirst': lag[:3], 'lagLast': lag[-3:], 'lagMin': min(lag) if lag else None,
               'shifts': [e.get('count') for e in w.events('sequenceShifted')], 'backups': [e.get('playerType') for e in w.events('backupUsed')][:10],
               'longestStill': longest_still(w.samples[5:]), 'requests': [r[1:] for r in requests][-40:]}
-    # at the end of the run, as L2-14: Firefox's two buffers are a second apart for a moment between their appends
-    apart = bool(lag) and min(lag[-20:]) < -1.0
+    apart = bool(lag) and min(lag) < -1.0
     return level2.base_checks(w) + [
         Check('no ad segment requested from sim/', not w.ad_segments_requested(), {'ads': w.ad_segments_requested()[:5]}),
         Check('the break handled with a backup', bool(w.events('backupUsed')), detail),

@@ -52,7 +52,7 @@ async def one(session, name):
     detail = {'marks': [e.get('count') for e in w.events('stitchMarked')], 'repeats': [e.get('count') for e in w.events('segmentRepeat')],
               'otherRestarts': [e['type'] for e in w.events() if e['type'] in ('sequenceRestart', 'blankRestart', 'archiveRestart')],
               'released': [e.get('count') for e in w.events('earlyRelease')], 'backups': sorted({e.get('playerType') for e in w.events('backupUsed')}),
-              'again': [r['segment'] for r in again(live_requests(w.log))], 'lagTail': lag[-20:][:1] + lag[-1:], 'lagTailMin': min(lag[-20:], default=None),
+              'again': [r['segment'] for r in again(live_requests(w.log))], 'lagTail': lag[-8:], 'lagTailMin': min(lag[-8:], default=None),
               'pauses': len(w.worker_pauses()), 'longestStill': longest_still(w.samples[5:]), 'latency': [s.get('latency') for s in w.samples[20::10]],
               'samples': [s.get('currentTime') for s in w.samples]}
     return w, detail
