@@ -16,7 +16,7 @@ Phases run in order. Inside a phase, the "Depends on" column says what must come
 | 4. Backup streams | T-401 to T-410 | T-104, T-105, T-106, T-107 |
 | 5. Playlist assembly | T-501, T-502 | T-101, T-201 |
 | 6. Player control and settings | T-601 to T-610 | T-107, T-201 |
-| 7. Build and release | T-701 to T-706 | Phase 0 |
+| 7. Build and release | T-701 to T-708 | Phase 0 |
 | 8. Investigations | T-801 to T-832 | - |
 
 ## Phase 0: test base
@@ -549,6 +549,16 @@ Runs in parallel with phases 1 to 7. Phase 1 to 6 tasks list L2/L3 scenarios tha
 - Files: `docs/store-listing.md`, `platform/chromium/manifest.json`
 - Done when: the Chrome Web Store shows the summary and the description of `docs/store-listing.md`.
 - Tests: TS-707
+
+### T-708 No encoded data in the bundle
+- [ ] Status · E11 · code done 2026-12-28, the Chrome Web Store's review pending: the store refused 2.11.0 for obfuscated code, naming an `atob(...)` in `app/bundle.js` (addons.mozilla.org had approved the same version on 2026-12-26). The bundle had two: the blank segment (F-14), a base64 string, and the decoder `m3u8-parser` carries for the Widevine PSSH of an `EXT-X-KEY`. The blank segment is now written in the code box by box, the same 1137 bytes; the parser's decoder is replaced in the build by a function that decodes nothing, as Purple reads no key
+- Origin: the Chrome Web Store's rejection of 2.11.0, 2026-12-28.
+- Files: `serviceWorker/src/modules/player/blank-segment.ts`, `serviceWorker/src/modules/stream/no-pssh.ts` (new), `serviceWorker/build.ts`
+- Done when:
+  - `app/bundle.js` decodes no base64, evaluates no text as code and holds no long encoded string;
+  - the blank segment is byte for byte the one before;
+  - the Chrome Web Store accepts a version with it.
+- Tests: TS-708, TS-502
 
 ## Phase 8: investigations
 
